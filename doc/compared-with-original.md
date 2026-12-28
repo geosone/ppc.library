@@ -7,14 +7,17 @@ emulated Blizzard PPC with its firmware. Nothing here was seen on hardware.
 
 Test objects that do not judge but record what the library answers, one word per question
 (`t13_probe`, `t14_probe2`, `t15_probe3` in the SpeedUP tree under `sim/fsuae/pup/`, labels beside them).
-The same object file runs on both libraries and the two tables are compared. About 240 questions on the
-PowerPC side; 66 on the 68k side with a 68k tool of the same kind (`sim/fsuae/pupprobe68k.c`).
+The same object file runs on both libraries and the two tables are compared. About 280 questions on the
+PowerPC side (four objects); 66 on the 68k side with a 68k tool of the same kind (`sim/fsuae/pupprobe68k.c`).
 
 Covered: formatted output, memory, pools, 64-bit arithmetic, lists, tag lists, strings, memory access,
 files, ports, messages, signals, semaphores, timer ticks, task attributes, system attributes.
-Not yet covered by questions: task creation from the PowerPC, port lists (judged object only), `Sync`
-lists, boopsi calls, cache functions, object loading from the PowerPC, exception hooks, every 68k
-function of its own.
+Also covered (object 4, all answers equal except two noted below): the `Sync` list functions, port
+lists from the PowerPC, timer objects of the measuring kind, semaphores within one task (shared twice,
+exclusive beside the own shared lock, shared beside the own exclusive lock), pool memory with size, the
+task's user data, the cache functions coming back, loading a missing object.
+Not yet covered by questions: task creation from the PowerPC, boopsi calls, exception hooks, the task
+functions of the 68k side one by one (compared through the judging task object only).
 
 ## What the original does (measured)
 
