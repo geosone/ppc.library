@@ -5,7 +5,7 @@ SpeedUP PPC 1200 accelerator project. It stands beside the WarpOS-compatible `po
 (for this project: https://github.com/geosone/powerpc.library): both libraries are front ends of one
 shared PowerPC kernel, neither calls the other, so PowerUp and WarpOS programs can run side by side.
 
-## State (2026-12-28): objects load and run
+## State (2026-12-28): objects load and run, tasks, ports, messages and signals work
 
 Tried in an emulator only (FS-UAE with a model of the card); nothing has run on hardware.
 
@@ -15,7 +15,12 @@ Tried in an emulator only (FS-UAE with a model of the card); nothing has run on 
   the four memory functions work. The loader (`src/elfload.c`) takes relocatable PowerPC ELF objects:
   all sections in one block, common symbols, gates for far calls, eight relocation kinds with and without
   explicit addends, entry at the start of `.text` (four bytes later if a non-instruction word is in front).
-- The PowerPC side (`src/glue_ppc.c`) offers 11 of the roughly 180 names PowerUP programs can import.
+- Tasks: `PPCCreateTask` gives each PowerPC task a 68k process of its own, in which all its 68k calls run;
+  `PPCRunObject` is a task that is waited for. Ports, messages and signals work from both processors
+  (`doc/functions.md`, section Tasks). Shown with an own task test (arguments, names, port, messages both
+  ways, signal, named port) and with the developer kit's unchanged examples `Tasks/Startup` +
+  `StartupPPC.elf` and `TaskSignalTest.elf` together with its tools `PPCShowTasks` and `PPCSignalTask`.
+- The PowerPC side (`src/glue_ppc.c`) offers 29 of the roughly 180 names PowerUP programs can import.
 - Shown in the emulator, with `powerpc.library` not in memory: own test objects (data relocations, commons,
   calls into the 68k side, text output) through our probe and through the developer kit's `PPCLoad`; the
   kit's examples `memory.elf` and `callm68ksync.elf`; `PPCCallOS`; loading from memory; twenty runs
@@ -28,8 +33,10 @@ Tried in an emulator only (FS-UAE with a model of the card); nothing has run on 
 - Functions that are not there yet say so on the serial port ("function -72 is not implemented").
 - Compared with the Phase5 library on an emulated Blizzard PPC: code-only and data objects give the same
   results; the object with PPCprintf and a 68k call gives one check less there and no text in redirected
-  output (not explained).
-- Open: tasks, ports, messages, semaphores, signals, tags of loaded objects (`PPCGetObjectAttrs`), the other
+  output. The missing text is explained by the task model (68k calls run in the task's own process, whose
+  handles are NIL:), and our library now does the same. The check that fails there is the return value of
+  PPCprintf, which ours gives as the character count: still open.
+- Open: stopping, starting and removing a running task, exception hooks, semaphores, port lists, tags of loaded objects (`PPCGetObjectAttrs`), the other
   imported names, asynchronous 68k calls, cache modes of `struct Caos`, the string argument of programs
   started from the shell (ELF LoadSeg patch). What `PPCRunObject` hands to the program besides the argument
   in r3 is not documented; the examples do not depend on it. The processor number for a 750 (8) is not in

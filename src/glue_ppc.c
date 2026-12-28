@@ -14,6 +14,7 @@ typedef __builtin_va_list va_list;
 /* both are filled in by the 68k side after loading */
 void *PPCKernelBase;                 /* the kernel's function table */
 void *PPCWrite68k;                   /* 68k function (a0 text, d0 length): writes to the caller's output */
+void *PPCService68k;                 /* 68k function (d0 number, d1-d5 arguments): ports, messages, tasks */
 
 struct PPCArgs {                     /* the kernel's call structure for calls between the processors */
     void *PP_Code;
@@ -227,3 +228,59 @@ int PPCprintf(const char *fmt, ...)
     }
     return n;
 }
+
+/* ---- tasks, ports, messages, signals: done by the 68k side, in the task's own 68k process ---- */
+
+static ULONG service(ULONG op, ULONG a, ULONG b, ULONG c, ULONG d, ULONG e)
+{
+    struct PPCArgs pp;
+    int i;
+
+    if (!PPCService68k)
+        return 0;
+    pp.PP_Code = PPCService68k;
+    pp.PP_Offset = 0;
+    pp.PP_Flags = 0;
+    pp.PP_Stack = 0;
+    pp.PP_StackSize = 0;
+    for (i = 0; i < 15; i++)
+        pp.PP_Regs[i] = 0;
+    pp.PP_Regs[0] = op;
+    pp.PP_Regs[1] = a;
+    pp.PP_Regs[2] = b;
+    pp.PP_Regs[3] = c;
+    pp.PP_Regs[4] = d;
+    pp.PP_Regs[5] = e;
+    KERNEL(K_RUN68K, ULONG (*)(void *, struct PPCArgs *))(PPCKernelBase, &pp);
+    return pp.PP_Regs[0];
+}
+
+/* where a task starts: block[0] is the program's entry, block[1..8] go to r3-r10 */
+ULONG PPCTaskEntry(ULONG *block)
+{
+    ULONG (*entry)(ULONG, ULONG, ULONG, ULONG, ULONG, ULONG, ULONG, ULONG) = (void *)block[0];
+
+    return entry(block[1], block[2], block[3], block[4], block[5], block[6], block[7], block[8]);
+}
+
+void *PPCFindTask(char *name)                   { return (void *)service(1, (ULONG)name, 0, 0, 0, 0); }
+ULONG PPCGetTaskAttr(ULONG tag)                 { return service(2, tag, 0, 0, 0, 0); }
+void *PPCCreatePort(void *tags)                 { return (void *)service(3, (ULONG)tags, 0, 0, 0, 0); }
+ULONG PPCDeletePort(void *port)                 { return service(4, (ULONG)port, 0, 0, 0, 0); }
+void *PPCObtainPort(void *tags)                 { return (void *)service(5, (ULONG)tags, 0, 0, 0, 0); }
+ULONG PPCReleasePort(void *port)                { return service(6, (ULONG)port, 0, 0, 0, 0); }
+void *PPCCreateMessage(void *port, ULONG length) { return (void *)service(7, (ULONG)port, length, 0, 0, 0); }
+void PPCDeleteMessage(void *msg)                { service(8, (ULONG)msg, 0, 0, 0, 0); }
+ULONG PPCSendMessage(void *port, void *msg, void *data, ULONG length, ULONG id)
+{
+    return service(9, (ULONG)port, (ULONG)msg, (ULONG)data, length, id);
+}
+void *PPCGetMessage(void *port)                 { return (void *)service(10, (ULONG)port, 0, 0, 0, 0); }
+ULONG PPCGetMessageAttr(void *msg, ULONG attr)  { return service(11, (ULONG)msg, attr, 0, 0, 0); }
+ULONG PPCReplyMessage(void *msg)                { return service(12, (ULONG)msg, 0, 0, 0, 0); }
+void *PPCWaitPort(void *port)                   { return (void *)service(13, (ULONG)port, 0, 0, 0, 0); }
+ULONG PPCAllocSignal(ULONG number)              { return service(14, number, 0, 0, 0, 0); }
+void PPCFreeSignal(ULONG number)                { service(15, number, 0, 0, 0, 0); }
+ULONG PPCSetSignal(ULONG set, ULONG mask)       { return service(16, set, mask, 0, 0, 0); }
+ULONG PPCWait(ULONG mask)                       { return service(17, mask, 0, 0, 0, 0); }
+ULONG PPCSignal(void *task, ULONG signals)      { return service(18, (ULONG)task, signals, 0, 0, 0); }

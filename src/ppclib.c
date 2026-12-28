@@ -12,11 +12,15 @@
 #include <exec/memory.h>
 #include <exec/resident.h>
 #include <exec/libraries.h>
+#include <exec/tasks.h>
 #include <utility/tagitem.h>
 #include <dos/dos.h>
+#include <dos/dosextens.h>
+#include <dos/dostags.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <ppccore/ppccore.h>
+#include <stddef.h>
 #include "elfload.h"
 
 #define REG(r, decl) register decl __asm(#r)
@@ -51,14 +55,89 @@ static const char lib_id[] = "ppc.library 46.41 (28.12.2026) SpeedUP PPC 1200 pr
 #define K_SETCACHE68K (-96)
 #define CACHE_ICACHEINV 10
 
-#define GLUE_SYMBOLS 32
+#define GLUE_SYMBOLS 64
 #define OBJECT_MAGIC 0x50555045UL           /* 'PUPE' */
+#define TASK_MAGIC   0x50555054UL           /* 'PUPT' */
+#define PORT_MAGIC   0x50555050UL           /* 'PUPP' */
+#define MSG_MAGIC    0x5055504DUL           /* 'PUPM' */
+
+/* tags of ppclib/tasks.h and ppclib/message.h */
+#define PPCTASKTAG_ELFOBJECT      0x80020001UL
+#define PPCTASKTAG_NAME           0x80020002UL
+#define PPCTASKTAG_ARG1           0x80020003UL      /* ARG2 to ARG8 follow */
+#define PPCTASKTAG_ERROR          0x8002000CUL
+#define PPCTASKTAG_PRIORITY       0x8002000EUL
+#define PPCTASKTAG_INPUTHANDLE    0x8002000FUL
+#define PPCTASKTAG_OUTPUTHANDLE   0x80020010UL
+#define PPCTASKTAG_ERRORHANDLE    0x80020011UL
+#define PPCTASKTAG_MSGPORT        0x80020014UL
+#define PPCTASKTAG_STARTUP_MSG    0x80020015UL
+#define PPCTASKTAG_STARTUP_MSGDATA   0x80020016UL
+#define PPCTASKTAG_STARTUP_MSGLENGTH 0x80020017UL
+#define PPCTASKTAG_STARTUP_MSGID  0x80020018UL
+#define PPCTASKTAG_WAITFINISH     0x80020031UL
+#define PPCTASKINFOTAG_NAME       0x80021001UL
+#define PPCTASKINFOTAG_PRIORITY   0x80021002UL
+#define PPCTASKINFOTAG_STATE      0x80021005UL
+#define PPCTASKINFOTAG_ALLTASK    0x80021007UL
+#define PPCTASKINFOTAG_HOOK       0x80021008UL
+#define PPCTASKINFOTAG_TASK       0x80021006UL
+#define PPCTASKINFOTAG_ELFOBJECT  0x80021010UL
+#define PPCTASKINFOTAG_MSGPORT    0x80021013UL
+#define PPCTASKINFOTAG_STARTUP_MSG       0x80021014UL
+#define PPCTASKINFOTAG_STARTUP_MSGDATA   0x80021015UL
+#define PPCTASKINFOTAG_STARTUP_MSGLENGTH 0x80021016UL
+#define PPCTASKINFOTAG_STARTUP_MSGID     0x80021017UL
+#define PPCTASK_ERROR_MEMORY      1
+#define PPCPORTTAG_NAME           0x80024000UL
+#define PPCPORTTAG_ERROR          0x80024001UL
+#define PPCPORTERROR_MEMORY       1
+#define PPCPORTERROR_PORTEXISTS   3
+#define PPCPORTERROR_NOTFOUND     4
+#define PPCMSGTAG_DATA            0x80025000UL
+#define PPCMSGTAG_DATALENGTH      0x80025001UL
+#define PPCMSGTAG_MSGID           0x80025002UL
 
 struct PPCObject {                          /* what PPCLoadObject returns */
     ULONG magic;
     APTR image;
     ULONG size;
     ULONG entry;
+    char name[64];                          /* the file it came from: the default name of its tasks */
+};
+
+/* Ports and messages are exec ports and messages with our fields behind them; every operation on them
+ * runs on the 68k (a PowerPC task comes over through its 68k process), so no list is shared between the
+ * processors. */
+struct PPCPortObj {
+    struct MinNode node;                    /* in the library's list while the port has a name */
+    ULONG magic;
+    struct MsgPort *mp;
+    ULONG obtained;
+    char name[32];
+};
+
+struct PPCMsgObj {
+    struct Message msg;                     /* the reply port is the port it was created for */
+    ULONG magic;
+    APTR data;
+    ULONG length;
+    ULONG id;
+};
+
+struct PPCTask {                            /* what PPCCreateTask returns */
+    struct Message start;                   /* handed to the task's 68k process, replied to a waiting creator */
+    struct MinNode node;
+    ULONG magic;
+    struct PPCObject *object;
+    struct Process *proc;                   /* the 68k process all 68k work of the task runs in */
+    ULONG *block;                           /* entry and the eight arguments, for the PowerPC side */
+    struct PPCPortObj *port;
+    struct PPCMsgObj *startup;
+    ULONG result;
+    UBYTE want_port, done, waiting;
+    BYTE pri;
+    char name[15 + 64];                     /* "PPC:MsgHandler " and the task's name */
 };
 
 struct PPCArgs {                            /* the kernel's call structure */
@@ -81,6 +160,10 @@ struct PPCLibBase {
     APTR kernel;                            /* the kernel's function table */
     APTR glue;                              /* the loaded PowerPC side */
     ULONG objects;                          /* loaded and not yet unloaded */
+    ULONG handlers;                         /* 68k processes of tasks that still run our code */
+    ULONG task_entry;                       /* PowerPC side: start of a task */
+    struct MinList tasks;
+    struct MinList ports;                   /* the ports that have a name */
     UWORD nsyms;
     struct {
         const char *name;
@@ -93,9 +176,12 @@ static struct PPCLibBase *the_base;         /* for the function the PowerPC side
 /* ULONG lib_call(base, offset, d0, d1, a0, a1): a library function with these registers */
 ULONG lib_call(APTR base, LONG offset, ULONG d0, ULONG d1, ULONG a0, ULONG a1);
 void raw_putc(struct ExecBase *sysbase, ULONG ch);
+ULONG call_hook(APTR hook, APTR object, APTR message);      /* h_Entry with a0 hook, a2 object, a1 message */
 extern const UBYTE unimpl_stubs[];
 __asm(".text\n.even\n_lib_call:\n\tmovem.l d2/a6,-(sp)\n\tmove.l 12(sp),a6\n\tmove.l 16(sp),d2\n\tmove.l 20(sp),d0\n"
       "\tmove.l 24(sp),d1\n\tmove.l 28(sp),a0\n\tmove.l 32(sp),a1\n\tjsr 0(a6,d2.l)\n\tmovem.l (sp)+,d2/a6\n\trts\n"
+      "_call_hook:\n\tmovem.l a2/a6,-(sp)\n\tmove.l 12(sp),a0\n\tmove.l 16(sp),a2\n\tmove.l 20(sp),a1\n\tmove.l 8(a0),a6\n"
+      "\tjsr (a6)\n\tmovem.l (sp)+,a2/a6\n\trts\n"
       "_raw_putc:\n\tmove.l a6,-(sp)\n\tmove.l 8(sp),a6\n\tmove.l 12(sp),d0\n\tjsr -516(a6)\n\tmove.l (sp)+,a6\n\trts\n"
       /* one small entry for every function that is not there yet: its number, then the common report */
       "\t.set slot,0\n_unimpl_stubs:\n\t.rept 72\n\tmoveq #slot,d0\n\tbra.w unimpl_common\n\t.set slot,slot+1\n\t.endr\n"
@@ -146,7 +232,18 @@ static BPTR L_Expunge(REG(a6, struct PPCLibBase *base))
         base->lib.lib_Flags |= LIBF_DELEXP;
         return 0;
     }
-    if (base->objects) {                    /* loaded programs use our PowerPC side */
+    while (!base->handlers && base->tasks.mlh_Head->mln_Succ) {     /* ended tasks nobody deleted */
+        struct PPCTask *old = (struct PPCTask *)((UBYTE *)base->tasks.mlh_Head - offsetof(struct PPCTask, node));
+
+        if (!old->done)
+            break;
+        Remove((struct Node *)&old->node);
+        old->magic = 0;
+        if (old->block)
+            lib_call(base->kernel, K_FREEVEC32, 0, 0, 0, (ULONG)old->block);
+        FreeMem(old, sizeof(*old));
+    }
+    if (base->objects || base->handlers || base->tasks.mlh_Head->mln_Succ) {    /* our code is in use */
         base->lib.lib_Flags |= LIBF_DELEXP;
         return 0;
     }
@@ -265,6 +362,9 @@ static void P_Write68k(REG(a0, char *text), REG(d0, ULONG length))
     }
 }
 
+static ULONG P_Service(REG(d0, ULONG op), REG(d1, ULONG a), REG(d2, ULONG b), REG(d3, ULONG c), REG(d4, ULONG d),
+                       REG(d5, ULONG e));
+
 /* kernel table, dos.library and our PowerPC side: on first use, not in the library's start (that runs
  * on the small stack of the system's library loader) */
 static int prepare(struct PPCLibBase *base)
@@ -300,6 +400,10 @@ static int prepare(struct PPCLibBase *base)
     var = (ULONG *)glue_symbol(base, "PPCWrite68k");
     if (var)
         *var = (ULONG)P_Write68k;
+    var = (ULONG *)glue_symbol(base, "PPCService68k");
+    if (var)
+        *var = (ULONG)P_Service;
+    base->task_entry = glue_symbol(base, "PPCTaskEntry");
     lib_call(base->kernel, K_SETCACHE68K, CACHE_ICACHEINV, obj.size, (ULONG)obj.image, 0);
     base->glue = obj.image;
     return 1;
@@ -327,6 +431,9 @@ static struct PPCObject *load_image(struct PPCLibBase *base, const char *what, c
     object->image = obj.image;
     object->size = obj.size;
     object->entry = obj.entry;
+    for (rc = 0; rc < (int)sizeof(object->name) - 1 && what[rc]; rc++)
+        object->name[rc] = what[rc];
+    object->name[rc] = 0;
     base->objects++;
     return object;
 }
@@ -410,27 +517,600 @@ static void P_UnLoadObject(REG(a0, struct PPCObject *object), REG(a6, struct PPC
     base->objects--;
 }
 
-/* -42 PPCRunObject(object, argument)(a0/a1): runs the object's entry on the PowerPC and waits; the result
- * is what the entry returns. The argument is handed over in r3. */
-static ULONG P_RunObject(REG(a0, struct PPCObject *object), REG(a1, APTR argument), REG(a6, struct PPCLibBase *base))
+/* ---- ports and messages ---- */
+
+static struct TagItem *next_tag(struct TagItem **tags)
 {
+    struct TagItem *t = *tags;
+
+    for (; t; t++) {
+        if (t->ti_Tag == TAG_END)
+            break;
+        if (t->ti_Tag == TAG_MORE) {
+            t = (struct TagItem *)t->ti_Data - 1;
+            continue;
+        }
+        if (t->ti_Tag == TAG_SKIP) {
+            t += t->ti_Data;
+            continue;
+        }
+        if (t->ti_Tag == TAG_IGNORE)
+            continue;
+        *tags = t + 1;
+        return t;
+    }
+    *tags = 0;
+    return 0;
+}
+
+static ULONG tag_value(struct TagItem *tags, ULONG tag, ULONG otherwise)
+{
+    struct TagItem *t;
+
+    while ((t = next_tag(&tags)))
+        if (t->ti_Tag == tag)
+            return t->ti_Data;
+    return otherwise;
+}
+
+static struct PPCPortObj *find_port(struct PPCLibBase *base, const char *name)
+{
+    struct PPCPortObj *port;
+
+    for (port = (struct PPCPortObj *)base->ports.mlh_Head; port->node.mln_Succ;
+         port = (struct PPCPortObj *)port->node.mln_Succ)
+        if (same_name(port->name, name))
+            return port;
+    return 0;
+}
+
+static struct PPCPortObj *port_create(struct PPCLibBase *base, struct TagItem *tags)
+{
+    struct ExecBase *SysBase = base->sysbase;
+    const char *name = (const char *)tag_value(tags, PPCPORTTAG_NAME, 0);
+    ULONG *error = (ULONG *)tag_value(tags, PPCPORTTAG_ERROR, 0), code = PPCPORTERROR_MEMORY, i;
+    struct PPCPortObj *port = AllocMem(sizeof(*port), MEMF_PUBLIC | MEMF_CLEAR);
+
+    if (port && (port->mp = CreateMsgPort())) {
+        port->magic = PORT_MAGIC;
+        code = 0;
+        if (name) {
+            for (i = 0; i < sizeof(port->name) - 1 && name[i]; i++)
+                port->name[i] = name[i];
+            Forbid();
+            if (find_port(base, port->name))
+                code = PPCPORTERROR_PORTEXISTS;
+            else
+                AddTail((struct List *)&base->ports, (struct Node *)&port->node);
+            Permit();
+        }
+    }
+    if (code && port) {
+        if (port->mp)
+            DeleteMsgPort(port->mp);
+        FreeMem(port, sizeof(*port));
+        port = 0;
+    }
+    if (error)
+        *error = code;
+    return port;
+}
+
+/* FALSE while somebody else has obtained it. To be called by the task that created the port. */
+static ULONG port_delete(struct PPCLibBase *base, struct PPCPortObj *port)
+{
+    struct ExecBase *SysBase = base->sysbase;
+
+    if (!port || port->magic != PORT_MAGIC)
+        return 0;
+    Forbid();
+    if (port->obtained) {
+        Permit();
+        return 0;
+    }
+    port->magic = 0;
+    if (port->name[0])
+        Remove((struct Node *)&port->node);
+    Permit();
+    DeleteMsgPort(port->mp);
+    FreeMem(port, sizeof(*port));
+    return 1;
+}
+
+static struct PPCPortObj *port_obtain(struct PPCLibBase *base, struct TagItem *tags)
+{
+    struct ExecBase *SysBase = base->sysbase;
+    const char *name = (const char *)tag_value(tags, PPCPORTTAG_NAME, 0);
+    ULONG *error = (ULONG *)tag_value(tags, PPCPORTTAG_ERROR, 0);
+    struct PPCPortObj *port = 0;
+
+    if (name) {
+        Forbid();
+        port = find_port(base, name);
+        if (port)
+            port->obtained++;
+        Permit();
+    }
+    if (error)
+        *error = port ? 0 : PPCPORTERROR_NOTFOUND;
+    return port;
+}
+
+static ULONG port_release(struct PPCLibBase *base, struct PPCPortObj *port)
+{
+    struct ExecBase *SysBase = base->sysbase;
+    ULONG ok = 0;
+
+    Forbid();
+    if (port && port->magic == PORT_MAGIC && port->obtained) {
+        port->obtained--;
+        ok = 1;
+    }
+    Permit();
+    return ok;
+}
+
+static struct PPCMsgObj *msg_create(struct PPCLibBase *base, struct PPCPortObj *port, ULONG length)
+{
+    struct ExecBase *SysBase = base->sysbase;
+    struct PPCMsgObj *msg;
+
+    if (!port || port->magic != PORT_MAGIC)
+        return 0;
+    msg = AllocMem(sizeof(*msg), MEMF_PUBLIC | MEMF_CLEAR);
+    if (msg) {
+        msg->magic = MSG_MAGIC;
+        msg->msg.mn_Node.ln_Type = NT_MESSAGE;
+        msg->msg.mn_ReplyPort = port->mp;
+        msg->msg.mn_Length = sizeof(*msg);
+    }
+    return msg;
+}
+
+static void msg_delete(struct PPCLibBase *base, struct PPCMsgObj *msg)
+{
+    struct ExecBase *SysBase = base->sysbase;
+
+    if (msg && msg->magic == MSG_MAGIC) {
+        msg->magic = 0;
+        FreeMem(msg, sizeof(*msg));
+    }
+}
+
+static ULONG msg_send(struct PPCLibBase *base, struct PPCPortObj *port, struct PPCMsgObj *msg, APTR data,
+                      ULONG length, ULONG id)
+{
+    struct ExecBase *SysBase = base->sysbase;
+
+    if (!port || port->magic != PORT_MAGIC || !msg || msg->magic != MSG_MAGIC)
+        return 0;
+    msg->data = data;
+    msg->length = length;
+    msg->id = id;
+    PutMsg(port->mp, &msg->msg);
+    return 1;
+}
+
+static ULONG msg_attr(struct PPCMsgObj *msg, ULONG attr)
+{
+    if (!msg || msg->magic != MSG_MAGIC)
+        return 0;
+    switch (attr) {
+    case PPCMSGTAG_DATA:       return (ULONG)msg->data;
+    case PPCMSGTAG_DATALENGTH: return msg->length;
+    case PPCMSGTAG_MSGID:      return msg->id;
+    }
+    return 0;
+}
+
+/* -270 PPCCreatePort(tags)(a0) */
+static struct PPCPortObj *P_CreatePort(REG(a0, struct TagItem *tags), REG(a6, struct PPCLibBase *base))
+{
+    return port_create(base, tags);
+}
+
+/* -276 PPCDeletePort(port)(a0) */
+static ULONG P_DeletePort(REG(a0, struct PPCPortObj *port), REG(a6, struct PPCLibBase *base))
+{
+    return port_delete(base, port);
+}
+
+/* -282 PPCObtainPort(tags)(a0) */
+static struct PPCPortObj *P_ObtainPort(REG(a0, struct TagItem *tags), REG(a6, struct PPCLibBase *base))
+{
+    return port_obtain(base, tags);
+}
+
+/* -288 PPCReleasePort(port)(a0) */
+static ULONG P_ReleasePort(REG(a0, struct PPCPortObj *port), REG(a6, struct PPCLibBase *base))
+{
+    return port_release(base, port);
+}
+
+/* -294 PPCCreateMessage(port, length)(a0,d0) */
+static struct PPCMsgObj *P_CreateMessage(REG(a0, struct PPCPortObj *port), REG(d0, ULONG length),
+                                         REG(a6, struct PPCLibBase *base))
+{
+    return msg_create(base, port, length);
+}
+
+/* -300 PPCDeleteMessage(message)(a0) */
+static void P_DeleteMessage(REG(a0, struct PPCMsgObj *msg), REG(a6, struct PPCLibBase *base))
+{
+    msg_delete(base, msg);
+}
+
+/* -306 PPCGetMessageAttr(message, attribute)(a0,d0) */
+static ULONG P_GetMessageAttr(REG(a0, struct PPCMsgObj *msg), REG(d0, ULONG attr))
+{
+    return msg_attr(msg, attr);
+}
+
+/* -312 PPCGetMessage(port)(a0) */
+static struct PPCMsgObj *P_GetMessage(REG(a0, struct PPCPortObj *port), REG(a6, struct PPCLibBase *base))
+{
+    struct ExecBase *SysBase = base->sysbase;
+
+    return port && port->magic == PORT_MAGIC ? (struct PPCMsgObj *)GetMsg(port->mp) : 0;
+}
+
+/* -324 PPCReplyMessage(message)(a0) */
+static ULONG P_ReplyMessage(REG(a0, struct PPCMsgObj *msg), REG(a6, struct PPCLibBase *base))
+{
+    struct ExecBase *SysBase = base->sysbase;
+
+    if (!msg || msg->magic != MSG_MAGIC)
+        return 0;
+    ReplyMsg(&msg->msg);
+    return 1;
+}
+
+/* -330 PPCSendMessage(port, message, data, length, id)(a0/a1/a2,d0/d1) */
+static ULONG P_SendMessage(REG(a0, struct PPCPortObj *port), REG(a1, struct PPCMsgObj *msg), REG(a2, APTR data),
+                           REG(d0, ULONG length), REG(d1, ULONG id), REG(a6, struct PPCLibBase *base))
+{
+    return msg_send(base, port, msg, data, length, id);
+}
+
+/* -336 PPCWaitPort(port)(a0): by the task that created the port */
+static struct PPCMsgObj *P_WaitPort(REG(a0, struct PPCPortObj *port), REG(a6, struct PPCLibBase *base))
+{
+    struct ExecBase *SysBase = base->sysbase;
+
+    return port && port->magic == PORT_MAGIC ? (struct PPCMsgObj *)WaitPort(port->mp) : 0;
+}
+
+/* ---- tasks ---- */
+
+static void task_free(struct PPCLibBase *base, struct PPCTask *task)
+{
+    struct ExecBase *SysBase = base->sysbase;
+
+    Forbid();
+    task->magic = 0;
+    if (task->node.mln_Succ)
+        Remove((struct Node *)&task->node);
+    Permit();
+    if (task->block)
+        lib_call(base->kernel, K_FREEVEC32, 0, 0, 0, (ULONG)task->block);
+    FreeMem(task, sizeof(*task));
+}
+
+/* The 68k process of a PowerPC task ("PPC:MsgHandler <name>"): it starts the task on the PowerPC and
+ * stays in the kernel until the task ends; every 68k call the task makes runs here. */
+static void task_handler(void)
+{
+    struct PPCLibBase *base = the_base;
+    struct ExecBase *SysBase = base->sysbase;
+    struct Process *me = (struct Process *)FindTask(0);
+    struct PPCTask *task;
     struct PPCArgs pp;
     ULONG *z = (ULONG *)&pp, i, rc;
 
-    if (!object || object->magic != OBJECT_MAGIC)
-        return 0;
+    WaitPort(&me->pr_MsgPort);
+    task = (struct PPCTask *)GetMsg(&me->pr_MsgPort);
+    if (task->want_port)
+        task->port = port_create(base, 0);
     for (i = 0; i < sizeof(pp) / 4; i++)
         z[i] = 0;
-    pp.PP_Code = (APTR)object->entry;
-    pp.PP_Regs[0] = (ULONG)argument;
+    pp.PP_Code = (APTR)base->task_entry;
+    pp.PP_Regs[0] = (ULONG)task->block;
     rc = lib_call(base->kernel, K_RUNPPC, 0, 0, (ULONG)&pp, 0);
     if (rc) {
-        say("ppc.library: PPCRunObject: the kernel answered ");
+        say("ppc.library: task ");
+        say(task->name);
+        say(": the kernel answered ");
         say_number(rc, 10);
         say("\n");
+    } else
+        task->result = pp.PP_Regs[0];
+    if (task->port && port_delete(base, task->port))
+        task->port = 0;
+    if (task->startup)
+        ReplyMsg(&task->startup->msg);      /* tells the creator that the task is gone */
+    Forbid();                               /* until this process has left our code for good */
+    task->done = 1;
+    task->proc = 0;
+    base->handlers--;
+    if (task->start.mn_ReplyPort)
+        ReplyMsg(&task->start);
+}
+
+static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, struct TagItem *tags)
+{
+    struct ExecBase *SysBase = base->sysbase;
+    struct Library *DOSBase;
+    struct TagItem np[16], *scan = tags, *t;
+    static const char prefix[] = "PPC:MsgHandler ";
+    const char *name = object ? object->name : "";
+    ULONG *error = 0, wait = 0, result = 0, i, n = 0;
+    struct MsgPort *done = 0;
+    struct PPCTask *task;
+    LONG pri = 0;
+
+    if (!object || object->magic != OBJECT_MAGIC || !prepare(base) || !base->task_entry)
+        return 0;
+    DOSBase = base->dosbase;
+    task = AllocMem(sizeof(*task), MEMF_PUBLIC | MEMF_CLEAR);
+    if (task)
+        task->block = (ULONG *)lib_call(base->kernel, K_ALLOCVEC32, 9 * 4, MEMF_PUBLIC | MEMF_CLEAR, 0, 0);
+    np[n].ti_Tag = NP_Entry;       np[n++].ti_Data = (ULONG)task_handler;
+    np[n].ti_Tag = NP_StackSize;   np[n++].ti_Data = 16384;
+    while ((t = next_tag(&scan))) {
+        if (t->ti_Tag >= PPCTASKTAG_ARG1 && t->ti_Tag < PPCTASKTAG_ARG1 + 8) {
+            if (task && task->block)
+                task->block[1 + t->ti_Tag - PPCTASKTAG_ARG1] = t->ti_Data;
+        } else switch (t->ti_Tag) {
+        case PPCTASKTAG_NAME:         if (t->ti_Data) name = (const char *)t->ti_Data; break;
+        case PPCTASKTAG_ERROR:        error = (ULONG *)t->ti_Data; break;
+        case PPCTASKTAG_PRIORITY:     pri = (LONG)t->ti_Data; break;
+        case PPCTASKTAG_WAITFINISH:   wait = t->ti_Data; break;
+        case PPCTASKTAG_MSGPORT:      if (task) task->want_port = t->ti_Data != 0; break;
+        case PPCTASKTAG_STARTUP_MSG:  if (task) task->startup = (struct PPCMsgObj *)t->ti_Data; break;
+        /* the caller's handles stay the caller's: not closed when the process ends */
+        case PPCTASKTAG_INPUTHANDLE:  np[n].ti_Tag = NP_Input;  np[n++].ti_Data = t->ti_Data;
+                                      np[n].ti_Tag = NP_CloseInput;  np[n++].ti_Data = FALSE; break;
+        case PPCTASKTAG_OUTPUTHANDLE: np[n].ti_Tag = NP_Output; np[n++].ti_Data = t->ti_Data;
+                                      np[n].ti_Tag = NP_CloseOutput; np[n++].ti_Data = FALSE; break;
+        case PPCTASKTAG_ERRORHANDLE:  np[n].ti_Tag = NP_Error;  np[n++].ti_Data = t->ti_Data;
+                                      np[n].ti_Tag = NP_CloseError;  np[n++].ti_Data = FALSE; break;
+        }
+    }
+    if (wait)
+        done = CreateMsgPort();
+    if (!task || !task->block || (wait && !done)) {
+        if (task)
+            task_free(base, task);
+        if (done)
+            DeleteMsgPort(done);
+        if (error)
+            *error = PPCTASK_ERROR_MEMORY;
         return 0;
     }
-    return pp.PP_Regs[0];
+    if (task->startup && task->startup->magic == MSG_MAGIC) {
+        task->startup->data = (APTR)tag_value(tags, PPCTASKTAG_STARTUP_MSGDATA, 0);
+        task->startup->length = tag_value(tags, PPCTASKTAG_STARTUP_MSGLENGTH, 0);
+        task->startup->id = tag_value(tags, PPCTASKTAG_STARTUP_MSGID, 0);
+    } else
+        task->startup = 0;
+    task->magic = TASK_MAGIC;
+    task->object = object;
+    task->pri = (BYTE)pri;
+    task->block[0] = object->entry;
+    task->start.mn_Node.ln_Type = NT_MESSAGE;
+    task->start.mn_Length = sizeof(*task);
+    task->start.mn_ReplyPort = done;
+    for (i = 0; prefix[i]; i++)
+        task->name[i] = prefix[i];
+    for (; i < sizeof(task->name) - 1 && *name; i++)
+        task->name[i] = *name++;
+    np[n].ti_Tag = NP_Name;        np[n++].ti_Data = (ULONG)task->name;
+    np[n].ti_Tag = NP_Priority;    np[n++].ti_Data = (ULONG)pri;
+    np[n].ti_Tag = tags ? TAG_MORE : TAG_END;   /* further NP_ tags of the caller go to the process as well */
+    np[n].ti_Data = (ULONG)tags;
+    Forbid();
+    AddTail((struct List *)&base->tasks, (struct Node *)&task->node);
+    base->handlers++;
+    task->proc = CreateNewProc(np);
+    if (!task->proc)
+        base->handlers--;
+    Permit();
+    if (!task->proc) {
+        task_free(base, task);
+        if (done)
+            DeleteMsgPort(done);
+        if (error)
+            *error = PPCTASK_ERROR_MEMORY;
+        return 0;
+    }
+    PutMsg(&task->proc->pr_MsgPort, &task->start);
+    if (error)
+        *error = 0;
+    if (!wait)
+        return (ULONG)task;
+    WaitPort(done);
+    GetMsg(done);
+    DeleteMsgPort(done);
+    result = task->result;
+    task_free(base, task);
+    return result;
+}
+
+static struct PPCTask *task_find(struct PPCLibBase *base, const char *name)
+{
+    struct ExecBase *SysBase = base->sysbase;
+    struct Task *me = FindTask(0);
+    struct PPCTask *task, *found = 0;
+
+    Forbid();
+    for (task = (struct PPCTask *)((UBYTE *)base->tasks.mlh_Head - offsetof(struct PPCTask, node));
+         task->node.mln_Succ;
+         task = (struct PPCTask *)((UBYTE *)task->node.mln_Succ - offsetof(struct PPCTask, node)))
+        if (!task->done && (name ? same_name(task->name + 15, name) : (struct Task *)task->proc == me)) {
+            found = task;
+            break;
+        }
+    Permit();
+    return found;
+}
+
+/* the value for the first tag it knows; takes the tags of PPCGetTaskAttrs and those of PPCCreateTask */
+static ULONG task_attr(struct PPCLibBase *base, struct PPCTask *task, struct TagItem *tags)
+{
+    struct TagItem *t;
+
+    struct ExecBase *SysBase = base->sysbase;
+    struct TagItem *scan = tags;
+    APTR hook = (APTR)tag_value(tags, PPCTASKINFOTAG_HOOK, 0);
+
+    if (hook && tag_value(tags, PPCTASKINFOTAG_ALLTASK, 0)) {       /* the hook once for every task */
+        struct PPCTask *each;
+
+        Forbid();
+        for (each = (struct PPCTask *)((UBYTE *)base->tasks.mlh_Head - offsetof(struct PPCTask, node));
+             each->node.mln_Succ;
+             each = (struct PPCTask *)((UBYTE *)each->node.mln_Succ - offsetof(struct PPCTask, node)))
+            if (!each->done)
+                call_hook(hook, each, 0);
+        Permit();
+        return 1;
+    }
+    tags = scan;
+    while ((t = next_tag(&tags))) {
+        if (t->ti_Tag == PPCTASKINFOTAG_TASK) {
+            task = (struct PPCTask *)t->ti_Data;
+            continue;
+        }
+        if (!task || task->magic != TASK_MAGIC)
+            return 0;
+        switch (t->ti_Tag) {
+        case PPCTASKINFOTAG_NAME: case PPCTASKTAG_NAME:               return (ULONG)(task->name + 15);
+        case PPCTASKINFOTAG_PRIORITY:                                 return (ULONG)(LONG)task->pri;
+        case PPCTASKINFOTAG_STATE:                                    return task->done ? TS_REMOVED : task->waiting ? TS_WAIT : TS_READY;
+        case PPCTASKINFOTAG_ELFOBJECT: case PPCTASKTAG_ELFOBJECT:     return (ULONG)task->object;
+        case PPCTASKINFOTAG_MSGPORT: case PPCTASKTAG_MSGPORT:         return (ULONG)task->port;
+        case PPCTASKINFOTAG_STARTUP_MSG: case PPCTASKTAG_STARTUP_MSG: return (ULONG)task->startup;
+        case PPCTASKINFOTAG_STARTUP_MSGDATA: case PPCTASKTAG_STARTUP_MSGDATA:
+            return task->startup ? (ULONG)task->startup->data : 0;
+        case PPCTASKINFOTAG_STARTUP_MSGLENGTH: case PPCTASKTAG_STARTUP_MSGLENGTH:
+            return task->startup ? task->startup->length : 0;
+        case PPCTASKINFOTAG_STARTUP_MSGID: case PPCTASKTAG_STARTUP_MSGID:
+            return task->startup ? task->startup->id : 0;
+        }
+        if (t->ti_Tag >= PPCTASKTAG_ARG1 && t->ti_Tag < PPCTASKTAG_ARG1 + 8)
+            return task->block[1 + t->ti_Tag - PPCTASKTAG_ARG1];
+    }
+    return 0;
+}
+
+/* -42 PPCRunObject(object, argument)(a0/a1): the object as a task, waited for; the result is what its
+ * entry returns. The argument is handed over in r3. */
+static ULONG P_RunObject(REG(a0, struct PPCObject *object), REG(a1, APTR argument), REG(a6, struct PPCLibBase *base))
+{
+    struct TagItem tags[3];
+
+    tags[0].ti_Tag = PPCTASKTAG_ARG1;       tags[0].ti_Data = (ULONG)argument;
+    tags[1].ti_Tag = PPCTASKTAG_WAITFINISH; tags[1].ti_Data = TRUE;
+    tags[2].ti_Tag = TAG_END;
+    return task_create(base, object, tags);
+}
+
+/* -84 PPCCreateTask(object, tags)(a0/a1) */
+static ULONG P_CreateTask(REG(a0, struct PPCObject *object), REG(a1, struct TagItem *tags), REG(a6, struct PPCLibBase *base))
+{
+    return task_create(base, object, tags);
+}
+
+/* -90 PPCDeleteTask(task)(a0): frees a task that has ended. A running task is not removed (FALSE). */
+static ULONG P_DeleteTask(REG(a0, struct PPCTask *task), REG(a6, struct PPCLibBase *base))
+{
+    if (!task || task->magic != TASK_MAGIC)
+        return 0;
+    if (!task->done) {
+        say("ppc.library: PPCDeleteTask: the task still runs; removing a running task is not implemented\n");
+        return 0;
+    }
+    task_free(base, task);
+    return 1;
+}
+
+/* -96 PPCSignalTask(task, signals)(a0,d0): the task's signals are those of its 68k process */
+static void P_SignalTask(REG(a0, struct PPCTask *task), REG(d0, ULONG signals), REG(a6, struct PPCLibBase *base))
+{
+    struct ExecBase *SysBase = base->sysbase;
+
+    Forbid();
+    if (task && task->magic == TASK_MAGIC && task->proc)
+        Signal((struct Task *)task->proc, signals);
+    Permit();
+}
+
+/* -102 PPCFindTask(name)(a0) */
+static struct PPCTask *P_FindTask(REG(a0, const char *name), REG(a6, struct PPCLibBase *base))
+{
+    return task_find(base, name);
+}
+
+/* -132 PPCGetTaskAttrs(task, tags)(a0/a1) */
+static ULONG P_GetTaskAttrs(REG(a0, struct PPCTask *task), REG(a1, struct TagItem *tags), REG(a6, struct PPCLibBase *base))
+{
+    return task_attr(base, task, tags);
+}
+
+/* What the PowerPC side asks of the 68k (src/glue_ppc.c, same numbers there); runs in the task's 68k
+ * process. */
+static ULONG P_Service(REG(d0, ULONG op), REG(d1, ULONG a), REG(d2, ULONG b), REG(d3, ULONG c), REG(d4, ULONG d),
+                       REG(d5, ULONG e))
+{
+    struct PPCLibBase *base = the_base;
+    struct ExecBase *SysBase;
+    struct TagItem one[2];
+    struct PPCTask *me;
+    ULONG result;
+
+    if (!base)
+        return 0;
+    SysBase = base->sysbase;
+    if (op == 13 || op == 17) {             /* the two that wait: shown as the task's state */
+        me = task_find(base, 0);
+        if (me)
+            me->waiting = 1;
+        if (op == 17)
+            result = Wait(a);
+        else
+            result = a && ((struct PPCPortObj *)a)->magic == PORT_MAGIC ? (ULONG)WaitPort(((struct PPCPortObj *)a)->mp) : 0;
+        if (me)
+            me->waiting = 0;
+        return result;
+    }
+    switch (op) {
+    case 1:  return (ULONG)task_find(base, (const char *)a);
+    case 2:  one[0].ti_Tag = a; one[0].ti_Data = 0; one[1].ti_Tag = TAG_END;
+             return task_attr(base, task_find(base, 0), one);
+    case 3:  return (ULONG)port_create(base, (struct TagItem *)a);
+    case 4:  return port_delete(base, (struct PPCPortObj *)a);
+    case 5:  return (ULONG)port_obtain(base, (struct TagItem *)a);
+    case 6:  return port_release(base, (struct PPCPortObj *)a);
+    case 7:  return (ULONG)msg_create(base, (struct PPCPortObj *)a, b);
+    case 8:  msg_delete(base, (struct PPCMsgObj *)a); return 0;
+    case 9:  return msg_send(base, (struct PPCPortObj *)a, (struct PPCMsgObj *)b, (APTR)c, d, e);
+    case 10: return a && ((struct PPCPortObj *)a)->magic == PORT_MAGIC ? (ULONG)GetMsg(((struct PPCPortObj *)a)->mp) : 0;
+    case 11: return msg_attr((struct PPCMsgObj *)a, b);
+    case 12: if (!a || ((struct PPCMsgObj *)a)->magic != MSG_MAGIC) return 0;
+             ReplyMsg((struct Message *)a); return 1;
+    case 14: return (ULONG)AllocSignal((LONG)a);
+    case 15: FreeSignal((LONG)a); return 0;
+    case 16: return SetSignal(a, b);
+    case 18: Forbid();
+             if (a && ((struct PPCTask *)a)->magic == TASK_MAGIC && ((struct PPCTask *)a)->proc)
+                 Signal((struct Task *)((struct PPCTask *)a)->proc, b);
+             Permit();
+             return 0;
+    }
+    say("ppc.library: the PowerPC side asked for service ");
+    say_number(op, 10);
+    say(", which is not known\n");
+    return 0;
 }
 
 /* -48 PPCAllocMem(size, flags)(d0/d1), -60 PPCAllocVec: memory both processors can use, cache-line aligned */
@@ -483,6 +1163,14 @@ static struct Library *L_Init(REG(d0, struct PPCLibBase *base), REG(a0, BPTR seg
     base->kernel = 0;
     base->glue = 0;
     base->objects = 0;
+    base->handlers = 0;
+    base->task_entry = 0;
+    base->tasks.mlh_Head = (struct MinNode *)&base->tasks.mlh_Tail;
+    base->tasks.mlh_Tail = 0;
+    base->tasks.mlh_TailPred = (struct MinNode *)&base->tasks.mlh_Head;
+    base->ports.mlh_Head = (struct MinNode *)&base->ports.mlh_Tail;
+    base->ports.mlh_Tail = 0;
+    base->ports.mlh_TailPred = (struct MinNode *)&base->ports.mlh_Head;
     base->nsyms = 0;
     base->core = OpenLibrary((STRPTR)PPCCORE_NAME, 1);
     if (base->core) {
@@ -498,12 +1186,14 @@ static const APTR functions[] = {
     (APTR)L_Open, (APTR)L_Close, (APTR)L_Expunge, (APTR)L_Nothing,
     (APTR)P_LoadObject, (APTR)P_UnLoadObject, (APTR)P_RunObject,                    /* -30 -36 -42 */
     (APTR)P_AllocVec, (APTR)P_FreeVec, (APTR)P_AllocVec, (APTR)P_FreeVec,           /* -48 -54 -60 -66 */
-    N(72), N(78), N(84), N(90), N(96), N(102), N(108), N(114), N(120), N(126), N(132),
+    N(72), N(78), (APTR)P_CreateTask, (APTR)P_DeleteTask, (APTR)P_SignalTask, (APTR)P_FindTask,   /* -84 to -102 */
+    N(108), N(114), N(120), N(126), (APTR)P_GetTaskAttrs,                           /* -132 */
     (APTR)P_GetAttrs,                                                               /* -138 */
     N(144), N(150), N(156), N(162), N(168), N(174), N(180), N(186), N(192), N(198),
     N(204), N(210), N(216), N(222), N(228), N(234), N(240), N(246), N(252), N(258),
-    N(264), N(270), N(276), N(282), N(288), N(294), N(300), N(306), N(312), N(318),
-    N(324), N(330), N(336), N(342), N(348), N(354), N(360), N(366), N(372), N(378),
+    N(264), (APTR)P_CreatePort, (APTR)P_DeletePort, (APTR)P_ObtainPort, (APTR)P_ReleasePort,    /* -270 to -288 */
+    (APTR)P_CreateMessage, (APTR)P_DeleteMessage, (APTR)P_GetMessageAttr, (APTR)P_GetMessage,   /* -294 to -312 */
+    N(318), (APTR)P_ReplyMessage, (APTR)P_SendMessage, (APTR)P_WaitPort, N(342),    /* -324 to -336 */ N(348), N(354), N(360), N(366), N(372), N(378),
     N(384), N(390), N(396), N(402),
     (APTR)P_LoadObjectTagList,                                                      /* -408 */
     N(414), N(420), N(426), N(432), N(438), N(444), N(450), N(456),

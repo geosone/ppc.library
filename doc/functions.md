@@ -7,22 +7,22 @@ Phase5 PowerUp developer material. Private slots are kept as reserved entries so
 |---:|---|---|---|
 | -30 | PPCLoadObject | a0 | loads a relocatable ELF object from a file |
 | -36 | PPCUnLoadObject | a0 | frees a loaded object |
-| -42 | PPCRunObject | a0/a1 | runs the object's entry on the PowerPC and waits; argument in r3, result is what the entry returns |
+| -42 | PPCRunObject | a0/a1 | the object as a task that is waited for (see Tasks); argument in r3, result is what the entry returns |
 | -48 | PPCAllocMem | d0/d1 | memory both processors can use (flags as for exec) |
 | -54 | PPCFreeMem | a1,d0 | frees it |
 | -60 | PPCAllocVec | d0/d1 | as -48 |
 | -66 | PPCFreeVec | a1 | frees it |
 | -72 | (reserved) |  | returns 0 |
 | -78 | (reserved) |  | returns 0 |
-| -84 | PPCCreateTask | a0/a1 | not implemented (reports its offset on the serial port, returns 0) |
-| -90 | PPCDeleteTask | a0 | not implemented (reports its offset on the serial port, returns 0) |
-| -96 | PPCSignalTask | a0,d0 | not implemented (reports its offset on the serial port, returns 0) |
-| -102 | PPCFindTask | a0 | not implemented (reports its offset on the serial port, returns 0) |
+| -84 | PPCCreateTask | a0/a1 | starts the object as a task (see Tasks); returns the task, or with PPCTASKTAG_WAITFINISH the task's result |
+| -90 | PPCDeleteTask | a0 | frees a task that has ended (TRUE); a running task is not removed (FALSE, reported on the serial port) |
+| -96 | PPCSignalTask | a0,d0 | sets signals of the task (those of its 68k process) |
+| -102 | PPCFindTask | a0 | task by name; NULL as the name: the calling task, if the caller is a task's 68k process |
 | -108 | (reserved) |  | returns 0 |
 | -114 | PPCRunKernelObject | a0/a1 | not implemented (reports its offset on the serial port, returns 0) |
 | -120 | (reserved) |  | returns 0 |
 | -126 | (reserved) |  | returns 0 |
-| -132 | PPCGetTaskAttrs | a0/a1 | not implemented (reports its offset on the serial port, returns 0) |
+| -132 | PPCGetTaskAttrs | a0/a1 | value of the first known tag: NAME, PRIORITY, STATE (wait while the task is in PPCWait or PPCWaitPort, otherwise ready), ELFOBJECT, MSGPORT, STARTUP_MSG, STARTUP_MSGDATA, STARTUP_MSGLENGTH, STARTUP_MSGID; TASK selects the task; HOOK with ALLTASK calls the hook once per running task (a2 = task) |
 | -138 | PPCGetAttrs | a0 | CPU, CPUCOUNT, CPUCLOCK, CPUREV, CPUPLL (see below) |
 | -144 | PPCFindTaskObject | a0 | not implemented (reports its offset on the serial port, returns 0) |
 | -150 | PPCRunKernelObjectFPU | a0,a1 | not implemented (reports its offset on the serial port, returns 0) |
@@ -45,18 +45,18 @@ Phase5 PowerUp developer material. Private slots are kept as reserved entries so
 | -252 | PPCFreePooled | a0/a1,d0 | not implemented (reports its offset on the serial port, returns 0) |
 | -258 | PPCAllocVecPooled | a0,d0 | not implemented (reports its offset on the serial port, returns 0) |
 | -264 | PPCFreeVecPooled | a0/a1 | not implemented (reports its offset on the serial port, returns 0) |
-| -270 | PPCCreatePort | a0 | not implemented (reports its offset on the serial port, returns 0) |
-| -276 | PPCDeletePort | a0 | not implemented (reports its offset on the serial port, returns 0) |
-| -282 | PPCObtainPort | a0 | not implemented (reports its offset on the serial port, returns 0) |
-| -288 | PPCReleasePort | a0 | not implemented (reports its offset on the serial port, returns 0) |
-| -294 | PPCCreateMessage | a0,d0 | not implemented (reports its offset on the serial port, returns 0) |
-| -300 | PPCDeleteMessage | a0 | not implemented (reports its offset on the serial port, returns 0) |
-| -306 | PPCGetMessageAttr | a0,d0 | not implemented (reports its offset on the serial port, returns 0) |
-| -312 | PPCGetMessage | a0 | not implemented (reports its offset on the serial port, returns 0) |
+| -270 | PPCCreatePort | a0 | creates a port (tags NAME, ERROR); a name must be unused |
+| -276 | PPCDeletePort | a0 | deletes a port; FALSE while it is obtained |
+| -282 | PPCObtainPort | a0 | finds a named port and counts the use (tags NAME, ERROR) |
+| -288 | PPCReleasePort | a0 | gives an obtained port back |
+| -294 | PPCCreateMessage | a0,d0 | creates a message that is replied to the given port |
+| -300 | PPCDeleteMessage | a0 | deletes a message |
+| -306 | PPCGetMessageAttr | a0,d0 | PPCMSGTAG_DATA, DATALENGTH or MSGID of a message |
+| -312 | PPCGetMessage | a0 | next message of a port, or NULL |
 | -318 | (reserved) |  | returns 0 |
-| -324 | PPCReplyMessage | a0 | not implemented (reports its offset on the serial port, returns 0) |
-| -330 | PPCSendMessage | a0/a1/a2,d0/d1 | not implemented (reports its offset on the serial port, returns 0) |
-| -336 | PPCWaitPort | a0 | not implemented (reports its offset on the serial port, returns 0) |
+| -324 | PPCReplyMessage | a0 | sends a message back to the port it was created for |
+| -330 | PPCSendMessage | a0/a1/a2,d0/d1 | sends a message with data pointer, length and id to a port |
+| -336 | PPCWaitPort | a0 | waits for a message at a port; only for the task that created the port |
 | -342 | PPCCacheClearE | a0,d0/d1 | not implemented (reports its offset on the serial port, returns 0) |
 | -348 | PPCCacheInvalidE | a0,d0/d1 | not implemented (reports its offset on the serial port, returns 0) |
 | -354 | (reserved) |  | returns 0 |
@@ -99,6 +99,39 @@ The register columns of -150, -390 and -402 were corrected on 2026-12-28 after t
 developer kit.
 
 
+## Tasks, ports, messages, signals
+
+How it is built (2026-12-28, emulator only):
+
+- `PPCCreateTask` starts a 68k process named `PPC:MsgHandler <name>`; that process calls the kernel and stays
+  there until the PowerPC task has ended. Every 68k call of the task runs in this process, as the developer
+  kit describes for the original. The task's name is PPCTASKTAG_NAME, otherwise the file name of the object
+  (measured on the original for `PPCRunObject`: its task is listed under the object's file name).
+- Tags acted on: ARG1 to ARG8 (r3 to r10), NAME, PRIORITY (of the 68k process), ERROR, WAITFINISH, MSGPORT,
+  STARTUP_MSG with DATA, LENGTH and ID, INPUTHANDLE, OUTPUTHANDLE, ERRORHANDLE. Without handle tags the
+  process has the NIL: handles dos.library gives it, so a program's text is not seen - measured the same
+  way on the original (`PPCLoad memory.elf >file` leaves only the result line). The caller's handles are
+  not closed. Other tags of the list go on to `CreateNewProc`. Not acted on: STACKSIZE (the kernel takes
+  the 68k stack size, at least 512 KiB), CACHEFLUSH, STOPTASK, EXCEPTIONHOOK, BREAKSIGNAL, CPUHINT,
+  EXTUSERDATA.
+- When the task ends, its own port is deleted, the startup message is replied (that is how a creator learns
+  of the end) and a waiting creator gets the result. A task created without WAITFINISH stays known until
+  `PPCDeleteTask`; what is left over is freed when the library is unloaded.
+- Ports and messages are exec ports and messages with a few fields behind them. All operations on them are
+  done on the 68k: a PowerPC task comes over through its 68k process (one 68k service function, arguments
+  in d0-d5). No list is shared between the processors, so no locking across them is needed; the price is
+  one change of processor per operation.
+- A task's signals are the exec signals of its 68k process. `PPCWait` on the PowerPC waits in that process.
+- `PPCFindTask` by name finds running tasks only; of two with the same name the older one.
+- An ended task holds its PowerPC stack (at least 512 KiB) until the kernel's clean-up task comes by, every
+  five seconds; many short tasks in a row take that memory for a moment.
+- The library is not removed from memory while an object is loaded, a task's 68k process is still inside
+  it or a task has not been deleted and still runs.
+
+Not there: `PPCStartTask`, `PPCStopTask`, `PPCSetTaskAttrs`, `PPCFindTaskObject`, removing a running task,
+exception hooks, semaphores, port lists, PPCPORTTAG_TIMEOUT/MACHINE/LOCAL/GLOBAL, the task attributes for
+registers and stack use.
+
 ## PowerPC side (functions programs import by name)
 
 Carried inside the library as a relocatable ELF object (`src/glue_ppc.c`) and loaded on first use.
@@ -108,5 +141,9 @@ Carried inside the library as a relocatable ELF object (`src/glue_ppc.c`) and lo
 | PPCAllocVec, PPCFreeVec, PPCAllocMem, PPCFreeMem | memory from the kernel, aligned to 32 bytes |
 | PPCCreatePool, PPCDeletePool, PPCAllocPooled, PPCFreePooled | the kernel's pools; puddles are at least 4096 bytes |
 | PPCCallM68k, PPCCallOS | synchronous call of a 68k function or library function with the registers of `struct Caos`; result d0. The cache modes and `IF_ASYNC` are not acted on |
-| PPCprintf | `%d %u %x %X %s %c %p %%` with width, `-`, `0`, `l`; arguments as in the System V calling convention; text goes to the output of the 68k process that started the program |
-| every other name of the developer kit (about 170) | not there; loading an object that uses one fails and names the symbol on the serial port |
+| PPCprintf | `%d %u %x %X %s %c %p %%` with width, `-`, `0`, `l`; arguments as in the System V calling convention; text goes to the output of the task's own 68k process (NIL: unless PPCTASKTAG_OUTPUTHANDLE was given) |
+| PPCFindTask, PPCGetTaskAttr | the task by name or the calling task; the task attributes listed at -132, and the ARG tags |
+| PPCCreatePort, PPCDeletePort, PPCObtainPort, PPCReleasePort | as the 68k functions |
+| PPCCreateMessage, PPCDeleteMessage, PPCSendMessage, PPCGetMessage, PPCGetMessageAttr, PPCReplyMessage, PPCWaitPort | as the 68k functions |
+| PPCAllocSignal, PPCFreeSignal, PPCSetSignal, PPCWait, PPCSignal | the signals of the task's 68k process |
+| every other name of the developer kit (about 150) | not there; loading an object that uses one fails and names the symbol on the serial port |
