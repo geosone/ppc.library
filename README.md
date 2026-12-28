@@ -18,13 +18,17 @@ Tried in an emulator only (FS-UAE with a model of the card); nothing has run on 
 - The PowerPC side (`src/glue_ppc.c`) offers 11 of the roughly 180 names PowerUP programs can import.
 - Shown in the emulator, with `powerpc.library` not in memory: own test objects (data relocations, commons,
   calls into the 68k side, text output) through our probe and through the developer kit's `PPCLoad`; the
-  kit's examples `memory.elf` and `callm68ksync.elf`; under Kickstart 3.2 and 3.1; WarpOS programs in the
+  kit's examples `memory.elf` and `callm68ksync.elf`; `PPCCallOS`; loading from memory; twenty runs
+  without loss of free memory; under Kickstart 3.2 and 3.1; WarpOS programs in the
   same session; a memory flush while an object runs removes `powerpc.library` only; the library stays in
   memory while an object is loaded.
 - It reaches the PowerPC only through `ppccore.library` (https://github.com/geosone/ppccore.library). The
   functions it calls there are the kernel's table at the WarpOS offsets, because that is the only function
   set the kernel has so far.
 - Functions that are not there yet say so on the serial port ("function -72 is not implemented").
+- Compared with the Phase5 library on an emulated Blizzard PPC: code-only and data objects give the same
+  results; the object with PPCprintf and a 68k call gives one check less there and no text in redirected
+  output (not explained).
 - Open: tasks, ports, messages, semaphores, signals, tags of loaded objects (`PPCGetObjectAttrs`), the other
   imported names, asynchronous 68k calls, cache modes of `struct Caos`, the string argument of programs
   started from the shell (ELF LoadSeg patch). What `PPCRunObject` hands to the program besides the argument
