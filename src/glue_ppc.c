@@ -496,7 +496,8 @@ void PPCWriteByte(unsigned char *a, unsigned char v)    { *a = v; }
 void PPCWriteWord(unsigned short *a, unsigned short v)  { *a = v; }
 void PPCWriteLong(ULONG *a, ULONG v)            { *a = v; }
 
-struct PNode { struct PNode *succ, *pred; unsigned char type; signed char pri; char *name; };
+/* exec's struct Node as PowerUP programs have it: 68k layout, the name at offset 10 */
+struct PNode { struct PNode *succ, *pred; unsigned char type; signed char pri; char *name; } __attribute__((packed));
 struct PList { struct PNode *head, *tail, *tailpred; };
 
 void PPCNewList(struct PList *l)

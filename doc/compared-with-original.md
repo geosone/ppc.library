@@ -59,7 +59,6 @@ original" (its arithmetic shift kept the original's behaviour).
 | PPCNeg64p, PPCAsr64p, PPCLsr64p, PPCLsl64p | results that fit no plain 64-bit operation (Neg64p of 5 gives hi 0xFFFFFFFB, lo 0xFFFFFFFF) | plain operation at the pointer |
 | PPCDivRem64p | first value not the quotient | quotient at the first pointer |
 | strcmp | 0 when equal, -1 otherwise | difference of the first differing characters |
-| PPCFindName | found none of four names in a list | finds them |
 
 Equal on both on the 68k side: memory, pools (also the Vec forms), memory access functions including
 PPCWriteLongFlush, loading a missing file, named and unnamed ports, obtain and release, messages (type,
@@ -83,7 +82,6 @@ differs from the original without harm, that difference is unlikely to matter to
 | Second semaphore of one name | created | refused, ALREADYEXISTS | refused, ALREADYEXISTS |
 | PPCObtainPort, unknown name | error word 0 | NOTFOUND | NOTFOUND |
 | PPCGetTaskAttr NAME, STACKSIZE | 0, 0x4000 | the name, the real stack size | the name, 0x80000 |
-| PPCFindName | finds nothing | works (WarpOS FindNamePPC) | works |
 | Timer ticks per second | 7,500,000 | 1,000,000 | 1,000,000 |
 | strcmp, strings differ | -1 | -1 | difference of the characters |
 | PPCSub64 | b - a | a - b (its history: "still incorrect in original") | a - b |
@@ -93,4 +91,12 @@ differs from the original without harm, that difference is unlikely to matter to
 
 So this library agrees with another ppc.library emulation wherever another ppc.library emulation left the original's behaviour for something
 sensible, and differs from both in three places where both compute oddly (strcmp, DivRem64, Asr64).
+
+## Correction 2026-12-28: PPCFindName
+
+An earlier state of this file said the original's PPCFindName finds nothing. That was wrong. The test
+objects had exec's `struct Node` in PowerPC alignment (name at offset 12); PowerUP programs have it in
+68k layout (name at offset 10), and so does the original. This library had the same wrong layout and
+therefore "found" the names of the wrong test. Both are corrected: with the right layout PPCFindName
+answers the same on both libraries, and a program built with the Amiga headers now finds its names here.
 
