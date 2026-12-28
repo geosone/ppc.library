@@ -300,7 +300,7 @@ static int print_to(ULONG file, const char *fmt, va_list ap)
     int n = format(buf, 510, fmt, ap), i;
 
     if (!n)
-        return 0;
+        return 1;
     if (file == (ULONG)-1)
         service(29, (ULONG)buf, n, 0, 0, 0);
     else if (file)
@@ -317,7 +317,7 @@ static int print_to(ULONG file, const char *fmt, va_list ap)
         pp.PP_Regs[8] = (ULONG)buf;
         KERNEL(K_RUN68K, ULONG (*)(void *, struct PPCArgs *))(PPCKernelBase, &pp);
     }
-    return n;
+    return n + 1;                           /* as the Phase5 library: the characters and the end of the text */
 }
 
 int PPCvprintf(const char *fmt, va_list ap)              { return print_to(0, fmt, ap); }
@@ -328,7 +328,7 @@ int PPCvsprintf(char *to, const char *fmt, va_list ap)
     int n = format(to, 0x7FFFFFFF, fmt, ap);
 
     to[n] = 0;
-    return n;
+    return n + 1;                           /* as the Phase5 library (measured): counts the ending 0 */
 }
 
 int PPCprintf(const char *fmt, ...)

@@ -103,6 +103,13 @@ static const char lib_id[] = "ppc.library 46.41 (28.12.2026) SpeedUP PPC 1200 pr
 #define PPCMSGTAG_DATA            0x80025000UL
 #define PPCMSGTAG_DATALENGTH      0x80025001UL
 #define PPCMSGTAG_MSGID           0x80025002UL
+#define PPCMSGTAG_MSGTYPE         0x80025003UL
+#ifndef PPCTASKTAG_STACKSIZE
+#define PPCTASKTAG_STACKSIZE      0x8002000DUL
+#endif
+#ifndef PPCTASKINFOTAG_STACKSIZE
+#define PPCTASKINFOTAG_STACKSIZE  0x80021004UL
+#endif
 
 struct PPCObject {                          /* what PPCLoadObject returns */
     ULONG magic;
@@ -682,7 +689,7 @@ static struct PPCMsgObj *msg_create(struct PPCLibBase *base, struct PPCPortObj *
     msg = AllocMem(sizeof(*msg), MEMF_PUBLIC | MEMF_CLEAR);
     if (msg) {
         msg->magic = MSG_MAGIC;
-        msg->msg.mn_Node.ln_Type = NT_MESSAGE;
+        msg->msg.mn_Node.ln_Type = NT_FREEMSG;              /* as on the Phase5 library (measured): free until sent */
         msg->msg.mn_ReplyPort = port->mp;
         msg->msg.mn_Length = sizeof(*msg);
     }
@@ -721,6 +728,7 @@ static ULONG msg_attr(struct PPCMsgObj *msg, ULONG attr)
     case PPCMSGTAG_DATA:       return (ULONG)msg->data;
     case PPCMSGTAG_DATALENGTH: return msg->length;
     case PPCMSGTAG_MSGID:      return msg->id;
+    case PPCMSGTAG_MSGTYPE:    return msg->msg.mn_Node.ln_Type;     /* NT_MESSAGE, NT_REPLYMSG, NT_FREEMSG */
     }
     return 0;
 }
@@ -1156,6 +1164,7 @@ static ULONG task_attr(struct PPCLibBase *base, struct PPCTask *task, struct Tag
         switch (t->ti_Tag) {
         case PPCTASKINFOTAG_NAME: case PPCTASKTAG_NAME:               return (ULONG)(task->name + 15);
         case PPCTASKTAG_EXTUSERDATA:                                  return task->extuser;
+        case PPCTASKTAG_STACKSIZE: case PPCTASKINFOTAG_STACKSIZE:     return 0x80000;     /* what the kernel gives every task */
         case PPCTASKINFOTAG_PRIORITY:                                 return (ULONG)(LONG)task->pri;
         case PPCTASKINFOTAG_STATE:                                    return task->done ? TS_REMOVED : task->waiting ? TS_WAIT : TS_READY;
         case PPCTASKINFOTAG_ELFOBJECT: case PPCTASKTAG_ELFOBJECT:     return (ULONG)task->object;

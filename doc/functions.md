@@ -166,7 +166,7 @@ Carried inside the library as a relocatable ELF object (`src/glue_ppc.c`) and lo
 | PPCLoadObject, PPCUnLoadObject | as the 68k functions |
 | PPCDoMethodA, PPCDoSuperMethodA, PPCCoerceMethodA | call the 68k class dispatcher of a boopsi object (not tried with a real object) |
 | PPCCacheFlush, PPCCacheFlushAll | the kernel's SetCache: data cache flush, then instruction cache invalidate (not tried beyond being called) |
-| PPCsprintf, PPCfprintf, PPCkprintf and the `v` forms | as PPCprintf; into a string, a dos file, or the serial port. Also know `.precision`, 64-bit values (`ll`, `L`) and `%f %g %e` (e is written like f) |
+| PPCsprintf, PPCfprintf, PPCkprintf and the `v` forms | as PPCprintf (all return the characters written + 1, as the Phase5 library does); into a string, a dos file, or the serial port. Also know `.precision`, 64-bit values (`ll`, `L`) and `%f %g %e` (e is written like f) |
 | PPCAdd64 ... PPCDivRem64 and the `...64p` forms | 64-bit arithmetic; the `p` forms take pointers and put the result at the first |
 | __adddi3, __subdi3, __negdi2, __muldi3, __divdi3, __moddi3, __udivdi3, __umoddi3, __qdivrem, __ashldi3, __ashrdi3, __lshldi3, __lshrdi3, __anddi3, __iordi3, __xordi3, __cmpdi2, __ucmpdi2, __fixdfdi, __fixsfdi, __fixunsdfdi, __fixunssfdi, __floatdidf, __floatdisf, __floatunsdidf (+ __floatundidf, __floatundisf) | what a compiler calls for 64-bit arithmetic; written here, not taken from a compiler library |
 | PPCCreateTimerObject, PPCDeleteTimerObject, PPCSetTimerObject, PPCGetTimerObject | the measuring kind (PPCTIMERTAG_CPU): a tick is a microsecond of the kernel's clock. The notifying 50 Hz kind is not there (creation fails) |

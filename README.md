@@ -28,6 +28,8 @@ Tried in an emulator only (FS-UAE with a model of the card); nothing has run on 
   semaphore, deletion while obtained; a port list with two ports and a signal; 64-bit division, remainder
   and conversions against values computed on the host. The developer kit's message examples Msg2 to Msg7
   and its timer example run unchanged.
+- Compared with the Phase5 library 46.35 by running the same recording test objects on both (about 240
+  questions): see `doc/compared-with-original.md`. Obvious errors of the original are not imitated.
 - Slow so far: a call from the PowerPC to the 68k and back takes about 4 ms in our emulator set-up (the
   kit's timer example measures 0.0040 s; on the Phase5 library on an emulated Blizzard PPC it measures
   0.00013 s). A thousand messages with replies take about 28 s. Where the time goes is not found yet.
