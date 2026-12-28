@@ -93,7 +93,7 @@ returned in d0.
 | PPCINFOTAG_CPUREV | 0x8001F004 | lower half of the processor version register |
 | PPCINFOTAG_CPUPLL | 0x8001F008 | top four bits of HID1 |
 
-The units are derived, not documented: they are chosen so that `PPCInfos` prints the same kind of line as with
+The units are derived, not documented (another ppc.library emulation returns the same kinds of values): they are chosen so that `PPCInfos` prints the same kind of line as with
 the Phase5 library on an emulated Blizzard PPC (processor 7, a clock figure in MHz, a one-digit PLL value).
 The register columns of -150, -390 and -402 were corrected on 2026-12-28 after the pragma file of the
 developer kit.

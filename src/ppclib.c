@@ -39,6 +39,7 @@ struct PPCLibBase {
     struct Library lib;
     UWORD pad;
     BPTR segments;
+    struct ExecBase *sysbase;
     struct Library *core;
 };
 
@@ -53,14 +54,27 @@ static struct Library *L_Open(REG(a6, struct PPCLibBase *base))
     return &base->lib;
 }
 
-static BPTR L_Close(REG(a6, struct PPCLibBase *base))
+static BPTR L_Expunge(REG(a6, struct PPCLibBase *base))
 {
-    base->lib.lib_OpenCnt--;
-    return 0;
+    struct ExecBase *SysBase = base->sysbase;
+    BPTR segments;
+
+    if (base->lib.lib_OpenCnt) {
+        base->lib.lib_Flags |= LIBF_DELEXP;
+        return 0;
+    }
+    /* this front end goes; the kernel (ppccore.library) and the other front end stay */
+    segments = base->segments;
+    Remove(&base->lib.lib_Node);
+    CloseLibrary(base->core);
+    FreeMem((UBYTE *)base - base->lib.lib_NegSize, base->lib.lib_NegSize + base->lib.lib_PosSize);
+    return segments;
 }
 
-static BPTR L_Expunge(void)
+static BPTR L_Close(REG(a6, struct PPCLibBase *base))
 {
+    if (--base->lib.lib_OpenCnt == 0 && (base->lib.lib_Flags & LIBF_DELEXP))
+        return L_Expunge(base);
     return 0;
 }
 
@@ -93,6 +107,7 @@ static ULONG P_GetAttrs(REG(a0, struct TagItem *tags), REG(a6, struct PPCLibBase
 static struct Library *L_Init(REG(d0, struct PPCLibBase *base), REG(a0, BPTR segments), REG(a6, struct ExecBase *SysBase))
 {
     base->segments = segments;
+    base->sysbase = SysBase;
     base->lib.lib_Node.ln_Type = NT_LIBRARY;
     base->lib.lib_Node.ln_Name = (char *)lib_name;
     base->lib.lib_Flags = LIBF_SUMUSED | LIBF_CHANGED;

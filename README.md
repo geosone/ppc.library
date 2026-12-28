@@ -13,7 +13,8 @@ Tried in an emulator only (FS-UAE with a model of the card); nothing has run on 
 - `PPCGetAttrs` answers for CPU, CPUCOUNT, CPUCLOCK, CPUREV and CPUPLL; the tool `PPCInfos` of the PowerUP
   developer kit runs with it. Every other function returns 0.
 - It reaches the PowerPC only through `ppccore.library` (https://github.com/geosone/ppccore.library).
-- Shown in the emulator: this library and `powerpc.library` open in one session, in either order.
+- Shown in the emulator: this library and `powerpc.library` open in one session, in either order; this
+  library is unloaded by a memory flush while `powerpc.library` goes on, and the other way round.
 - Open: no ELF loader, no tasks, no PowerPC side yet. The processor number for a 750 (8) is not in the
   developer kit's list; whether programs that check the number accept it is not known.
 
