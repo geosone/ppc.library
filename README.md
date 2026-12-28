@@ -5,33 +5,50 @@ SpeedUP PPC 1200 accelerator project. It stands beside the WarpOS-compatible `po
 (for this project: https://github.com/geosone/powerpc.library): both libraries are front ends of one
 shared PowerPC kernel, neither calls the other, so PowerUp and WarpOS programs can run side by side.
 
-## State (2026-12-28): library frame and one function
+## State (2026-12-28): objects load and run
 
 Tried in an emulator only (FS-UAE with a model of the card); nothing has run on hardware.
 
 - The library opens as version 46.41 and has the full V46 function table (`doc/functions.md`).
-- `PPCGetAttrs` answers for CPU, CPUCOUNT, CPUCLOCK, CPUREV and CPUPLL; the tool `PPCInfos` of the PowerUP
-  developer kit runs with it. Every other function returns 0.
-- It reaches the PowerPC only through `ppccore.library` (https://github.com/geosone/ppccore.library).
-- Shown in the emulator: this library and `powerpc.library` open in one session, in either order; this
-  library is unloaded by a memory flush while `powerpc.library` goes on, and the other way round.
-- Open: no ELF loader, no tasks, no PowerPC side yet. The processor number for a 750 (8) is not in the
-  developer kit's list; whether programs that check the number accept it is not known.
+- `PPCGetAttrs` answers for CPU, CPUCOUNT, CPUCLOCK, CPUREV and CPUPLL (tool `PPCInfos` of the developer kit).
+- `PPCLoadObject`, `PPCLoadObjectTagList` (name, or address and length), `PPCRunObject`, `PPCUnLoadObject` and
+  the four memory functions work. The loader (`src/elfload.c`) takes relocatable PowerPC ELF objects:
+  all sections in one block, common symbols, gates for far calls, eight relocation kinds with and without
+  explicit addends, entry at the start of `.text` (four bytes later if a non-instruction word is in front).
+- The PowerPC side (`src/glue_ppc.c`) offers 11 of the roughly 180 names PowerUP programs can import.
+- Shown in the emulator, with `powerpc.library` not in memory: own test objects (data relocations, commons,
+  calls into the 68k side, text output) through our probe and through the developer kit's `PPCLoad`; the
+  kit's examples `memory.elf` and `callm68ksync.elf`; under Kickstart 3.2 and 3.1; WarpOS programs in the
+  same session; a memory flush while an object runs removes `powerpc.library` only; the library stays in
+  memory while an object is loaded.
+- It reaches the PowerPC only through `ppccore.library` (https://github.com/geosone/ppccore.library). The
+  functions it calls there are the kernel's table at the WarpOS offsets, because that is the only function
+  set the kernel has so far.
+- Functions that are not there yet say so on the serial port ("function -72 is not implemented").
+- Open: tasks, ports, messages, semaphores, signals, tags of loaded objects (`PPCGetObjectAttrs`), the other
+  imported names, asynchronous 68k calls, cache modes of `struct Caos`, the string argument of programs
+  started from the shell (ELF LoadSeg patch). What `PPCRunObject` hands to the program besides the argument
+  in r3 is not documented; the examples do not depend on it. The processor number for a 750 (8) is not in
+  the kit's list. A program that crashes on the PowerPC leaves its 68k side waiting.
 
 ## Build
 
     cmake -S . -B build && cmake --build build
 
-Needs `m68k-amigaos-gcc` (cache variable `M68K_BIN`) and the include directory of `ppccore.library`
-(cache variable `PPCCORE_INCLUDE`, default `../ppccore.library/include`). Result: `build/out/ppc.library`.
+Needs `m68k-amigaos-gcc` (cache variable `M68K_BIN`), a PowerPC ELF GCC for the PowerPC side (any
+`ppc-amigaos-gcc`, cache variable `PPC_BIN`; only its object format is used), Python 3 and the include
+directory of `ppccore.library` (cache variable `PPCCORE_INCLUDE`, default `../ppccore.library/include`).
+Result: `build/out/ppc.library`.
+
+Host test of the loader (compares with the cross linker's output): `python3 -m pytest test`.
 
 ## Scope
 
 - 68k side: the `ppc.library` function table (V46 layout), ELF object loading, tasks, memory, ports
   and messages.
 - PowerPC side: the PowerUp kernel calls that PowerUp programs make.
-- Both sides use the internal interface of the shared kernel (tasks, memory, interrupts, messages
-  between the processors), not the WarpOS function set.
+- Both sides are meant to use a front-end-neutral interface of the shared kernel; today they call the
+  kernel's table at the WarpOS offsets (see State).
 - Not in scope: any hardware access. The card is driven by the shared kernel only.
 
 ## Sources of the interface

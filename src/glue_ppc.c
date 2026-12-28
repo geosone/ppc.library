@@ -1,0 +1,229 @@
+/* SPDX-License-Identifier: LGPL-2.1-only */
+/*
+ * ppc.library, PowerPC side: the functions PowerUP programs import by name ("PowerUP kernel").
+ * Copyright (C) 2026 SpeedUP PPC 1200 project
+ *
+ * Built as one relocatable ELF object and carried inside ppc.library, which loads it with its own ELF
+ * loader; the global functions here are what the imports of loaded programs are bound to. Everything
+ * is passed on to the shared kernel (ppccore.library) through its function table.
+ * Interface facts: published PowerUP developer documentation (powerup.doc, ppclib/interface.h).
+ */
+typedef unsigned int ULONG;
+typedef __builtin_va_list va_list;
+
+/* both are filled in by the 68k side after loading */
+void *PPCKernelBase;                 /* the kernel's function table */
+void *PPCWrite68k;                   /* 68k function (a0 text, d0 length): writes to the caller's output */
+
+struct PPCArgs {                     /* the kernel's call structure for calls between the processors */
+    void *PP_Code;
+    int PP_Offset;
+    ULONG PP_Flags;
+    void *PP_Stack;
+    ULONG PP_StackSize;
+    ULONG PP_Regs[15];               /* d0-d7, a0-a6 */
+    double PP_FRegs[8];
+};
+
+struct Caos {                        /* ppclib/interface.h */
+    union {
+        int Offset;
+        void *Function;
+    } caos_Un;
+    ULONG M68kCacheMode;
+    void *M68kStart;
+    ULONG M68kLength;
+    ULONG PPCCacheMode;
+    void *PPCStart;
+    ULONG PPCLength;
+    ULONG reg[15];                   /* d0-d7, a0-a6 */
+};
+
+#define KERNEL(offset, type) ((type)(*(void **)((char *)PPCKernelBase + (offset))))
+#define K_RUN68K        (-298)
+#define K_ALLOCVECPPC   (-322)
+#define K_FREEVECPPC    (-328)
+#define K_CREATEPOOLPPC (-814)
+#define K_DELETEPOOLPPC (-820)
+#define K_ALLOCPOOLEDPPC (-826)
+#define K_FREEPOOLEDPPC (-832)
+
+void *PPCAllocVec(ULONG size, ULONG flags)
+{
+    return KERNEL(K_ALLOCVECPPC, void *(*)(void *, ULONG, ULONG, ULONG))(PPCKernelBase, size, flags, 32);
+}
+
+void PPCFreeVec(void *mem)
+{
+    if (mem)
+        KERNEL(K_FREEVECPPC, int (*)(void *, void *))(PPCKernelBase, mem);
+}
+
+void *PPCAllocMem(ULONG size, ULONG flags)
+{
+    return PPCAllocVec(size, flags);
+}
+
+void PPCFreeMem(void *mem, ULONG size)
+{
+    (void)size;
+    PPCFreeVec(mem);
+}
+
+/* The kernel's pools put 32 bytes in front of every block, so a pool with very small puddles could not
+ * hold anything; puddle sizes are a hint, as with exec's pools. */
+void *PPCCreatePool(ULONG flags, ULONG puddle, ULONG threshold)
+{
+    if (puddle < 4096)
+        puddle = 4096;
+    if (threshold > puddle)
+        threshold = puddle;
+    return KERNEL(K_CREATEPOOLPPC, void *(*)(void *, ULONG, ULONG, ULONG))(PPCKernelBase, flags, puddle, threshold);
+}
+
+void PPCDeletePool(void *pool)
+{
+    if (pool)
+        KERNEL(K_DELETEPOOLPPC, void (*)(void *, void *))(PPCKernelBase, pool);
+}
+
+void *PPCAllocPooled(void *pool, ULONG size)
+{
+    return KERNEL(K_ALLOCPOOLEDPPC, void *(*)(void *, void *, ULONG))(PPCKernelBase, pool, size);
+}
+
+void PPCFreePooled(void *pool, void *mem, ULONG size)
+{
+    KERNEL(K_FREEPOOLEDPPC, void (*)(void *, void *, void *, ULONG))(PPCKernelBase, pool, mem, size);
+}
+
+static ULONG call68k(struct Caos *caos, void *code, int offset)
+{
+    struct PPCArgs pp;
+    int i;
+
+    pp.PP_Code = code;
+    pp.PP_Offset = offset;
+    pp.PP_Flags = 0;
+    pp.PP_Stack = 0;
+    pp.PP_StackSize = 0;
+    for (i = 0; i < 15; i++)
+        pp.PP_Regs[i] = caos->reg[i];
+    KERNEL(K_RUN68K, ULONG (*)(void *, struct PPCArgs *))(PPCKernelBase, &pp);
+    return pp.PP_Regs[0];
+}
+
+/* a 68k function at an address; result is its d0. The cache modes are not acted on (open). */
+ULONG PPCCallM68k(struct Caos *caos)
+{
+    return call68k(caos, caos->caos_Un.Function, 0);
+}
+
+/* a function of the 68k library in a6, at the given offset */
+ULONG PPCCallOS(struct Caos *caos)
+{
+    return call68k(caos, (void *)caos->reg[14], caos->caos_Un.Offset);
+}
+
+static void put(char *buf, int *n, int c)
+{
+    if (*n < 510)
+        buf[(*n)++] = c;
+}
+
+/* formatted text to the output of the 68k process the program was started from; knows
+ * %[-][0][width][l]{d,u,x,X,s,c,p} and %% */
+int PPCprintf(const char *fmt, ...)
+{
+    char buf[512], num[12];
+    struct PPCArgs pp;
+    va_list ap;
+    int n = 0, i;
+
+    __builtin_va_start(ap, fmt);
+    for (; *fmt; fmt++) {
+        int left = 0, zero = 0, width = 0, len = 0, neg = 0;
+        ULONG v, base = 10;
+        const char *s = num, *digits = "0123456789abcdef";
+
+        if (*fmt != '%') {
+            put(buf, &n, *fmt);
+            continue;
+        }
+        fmt++;
+        if (*fmt == '-') { left = 1; fmt++; }
+        if (*fmt == '0') { zero = 1; fmt++; }
+        while (*fmt >= '0' && *fmt <= '9')
+            width = width * 10 + *fmt++ - '0';
+        while (*fmt == 'l' || *fmt == 'h')
+            fmt++;
+        switch (*fmt) {
+        case 0:
+            fmt--;
+            continue;
+        case '%':
+            put(buf, &n, '%');
+            continue;
+        case 'c':
+            num[0] = (char)__builtin_va_arg(ap, ULONG);
+            len = 1;
+            break;
+        case 's':
+            s = __builtin_va_arg(ap, const char *);
+            if (!s)
+                s = "";
+            while (s[len])
+                len++;
+            break;
+        case 'X':
+            digits = "0123456789ABCDEF";
+            /* fall through */
+        case 'x':
+        case 'p':
+            base = 16;
+            /* fall through */
+        case 'u':
+        case 'd':
+            v = __builtin_va_arg(ap, ULONG);
+            if (*fmt == 'd' && (int)v < 0) {
+                neg = 1;
+                v = -v;
+            }
+            i = sizeof(num);
+            do {
+                num[--i] = digits[v % base];
+                v /= base;
+            } while (v);
+            if (neg)
+                num[--i] = '-';
+            s = num + i;
+            len = sizeof(num) - i;
+            break;
+        default:
+            put(buf, &n, *fmt);
+            continue;
+        }
+        if (!left)
+            for (i = len; i < width; i++)
+                put(buf, &n, zero ? '0' : ' ');
+        for (i = 0; i < len; i++)
+            put(buf, &n, s[i]);
+        if (left)
+            for (i = len; i < width; i++)
+                put(buf, &n, ' ');
+    }
+    __builtin_va_end(ap);
+    if (n && PPCWrite68k) {
+        pp.PP_Code = PPCWrite68k;
+        pp.PP_Offset = 0;
+        pp.PP_Flags = 0;
+        pp.PP_Stack = 0;
+        pp.PP_StackSize = 0;
+        for (i = 0; i < 15; i++)
+            pp.PP_Regs[i] = 0;
+        pp.PP_Regs[0] = n;
+        pp.PP_Regs[8] = (ULONG)buf;
+        KERNEL(K_RUN68K, ULONG (*)(void *, struct PPCArgs *))(PPCKernelBase, &pp);
+    }
+    return n;
+}
