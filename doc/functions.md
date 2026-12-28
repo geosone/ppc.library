@@ -61,13 +61,13 @@ Phase5 PowerUp developer material. Private slots are kept as reserved entries so
 | -348 | PPCCacheInvalidE | a0,d0/d1 | not implemented (reports its offset on the serial port, returns 0) |
 | -354 | (reserved) |  | returns 0 |
 | -360 | (reserved) |  | returns 0 |
-| -366 | PPCCreatePortList | a0,d0 | not implemented (reports its offset on the serial port, returns 0) |
-| -372 | PPCDeletePortList | a0 | not implemented (reports its offset on the serial port, returns 0) |
-| -378 | PPCAddPortList | a0/a1 | not implemented (reports its offset on the serial port, returns 0) |
-| -384 | PPCRemPortList | a0/a1 | not implemented (reports its offset on the serial port, returns 0) |
-| -390 | PPCWaitPortList | a0 | not implemented (reports its offset on the serial port, returns 0) |
-| -396 | PPCGetPortListAttr | a0,d0 | not implemented (reports its offset on the serial port, returns 0) |
-| -402 | PPCSetPortListAttr | a0,d0,d1 | not implemented (reports its offset on the serial port, returns 0) |
+| -366 | PPCCreatePortList | a0,d0 | creates a port list from a NULL-terminated array of ports and a mask of further signals |
+| -372 | PPCDeletePortList | a0 | deletes a port list |
+| -378 | PPCAddPortList | a0/a1 | adds a port to a port list (at most 32) |
+| -384 | PPCRemPortList | a0/a1 | takes a port out of a port list |
+| -390 | PPCWaitPortList | a0 | waits for the list: the first port with a message, or NULL when a signal of the further mask came |
+| -396 | PPCGetPortListAttr | a0,d0 | PPCPORTLISTTAG_EXTENDEDSIGNALS or RECEIVEDSIGNALS (what the last wait returned) |
+| -402 | PPCSetPortListAttr | a0,d0,d1 | sets PPCPORTLISTTAG_EXTENDEDSIGNALS |
 | -408 | PPCLoadObjectTagList | a0 | by file name, or from memory with address and length; other tags are refused |
 | -414 | PPCSetAttrs | a0 | not implemented (reports its offset on the serial port, returns 0) |
 | -420 | (reserved) |  | returns 0 |
@@ -128,9 +128,13 @@ How it is built (2026-12-28, emulator only):
 - The library is not removed from memory while an object is loaded, a task's 68k process is still inside
   it or a task has not been deleted and still runs.
 
+- `PPCCreateTask` returns once the task's 68k process is set up, so the task's port can be asked for at once
+  (the developer kit's message examples do that).
+- Port lists live on the 68k as the ports do. Semaphores are the kernel's own and never leave the PowerPC.
+
 Not there: `PPCStartTask`, `PPCStopTask`, `PPCSetTaskAttrs`, `PPCFindTaskObject`, removing a running task,
-exception hooks, semaphores, port lists, PPCPORTTAG_TIMEOUT/MACHINE/LOCAL/GLOBAL, the task attributes for
-registers and stack use.
+exception hooks, the notifying timer objects, PPCPORTTAG_TIMEOUT/MACHINE/LOCAL/GLOBAL, the task attributes
+for registers and stack use.
 
 ## PowerPC side (functions programs import by name)
 
@@ -152,6 +156,18 @@ Carried inside the library as a relocatable ELF object (`src/glue_ppc.c`) and lo
 | PPCVersion, PPCRevision | 46 and 41 |
 | PPCReadByte/Word/Long, PPCWriteByte/Word/Long | plain memory access |
 | PPCNewList, PPCAddHead, PPCAddTail, PPCInsert, PPCRemove, PPCRemHead, PPCRemTail, PPCEnqueue, PPCFindName | exec-style lists, done on the PowerPC |
+| the same with `Sync` at the end | under one lock (a kernel semaphore) shared by all such lists |
 | PPCNextTagItem, PPCFindTagItem, PPCGetTagData | tag lists, done on the PowerPC |
 | strlen, strcpy, strcmp, memcpy | plain C |
-| every other name of the developer kit (about 120) | not there; loading an object that uses one fails and names every missing symbol on the serial port ("missing: PPCOpen") |
+| PPCCreateSemaphore, PPCDeleteSemaphore, PPCObtainSemaphore, PPCObtainSemaphoreShared, PPCAttemptSemaphore, PPCAttemptSemaphoreShared, PPCReleaseSemaphore, and the four `...ByName` | the kernel's semaphores, entirely on the PowerPC (no change of processor); tags NAME and ERROR; a semaphore deleted while in use goes with its last release |
+| PPCCreatePortList ... PPCSetPortListAttr | as the 68k functions |
+| PPCFinishTask | ends the task with the result in r3, from any call depth |
+| PPCSetTaskAttr | PPCTASKTAG_EXTUSERDATA only |
+| PPCLoadObject, PPCUnLoadObject | as the 68k functions |
+| PPCDoMethodA, PPCDoSuperMethodA, PPCCoerceMethodA | call the 68k class dispatcher of a boopsi object (not tried with a real object) |
+| PPCCacheFlush, PPCCacheFlushAll | the kernel's SetCache: data cache flush, then instruction cache invalidate (not tried beyond being called) |
+| PPCsprintf, PPCfprintf, PPCkprintf and the `v` forms | as PPCprintf; into a string, a dos file, or the serial port. Also know `.precision`, 64-bit values (`ll`, `L`) and `%f %g %e` (e is written like f) |
+| PPCAdd64 ... PPCDivRem64 and the `...64p` forms | 64-bit arithmetic; the `p` forms take pointers and put the result at the first |
+| __adddi3, __subdi3, __negdi2, __muldi3, __divdi3, __moddi3, __udivdi3, __umoddi3, __qdivrem, __ashldi3, __ashrdi3, __lshldi3, __lshrdi3, __anddi3, __iordi3, __xordi3, __cmpdi2, __ucmpdi2, __fixdfdi, __fixsfdi, __fixunsdfdi, __fixunssfdi, __floatdidf, __floatdisf, __floatunsdidf (+ __floatundidf, __floatundisf) | what a compiler calls for 64-bit arithmetic; written here, not taken from a compiler library |
+| PPCCreateTimerObject, PPCDeleteTimerObject, PPCSetTimerObject, PPCGetTimerObject | the measuring kind (PPCTIMERTAG_CPU): a tick is a microsecond of the kernel's clock. The notifying 50 Hz kind is not there (creation fails) |
+| __lmulq, PPCAllocVecPooled, PPCFreeVecPooled, PPCCacheInvalid, PPCOpenLibrary, PPCCloseLibrary, PPCGetLibSymbol, PPCCreateTask, PPCGetObjectAttrs, PPCLoadObjectTagList, PPCRawDoFmt | not there; loading an object that uses one fails and names every missing symbol on the serial port ("missing: PPCOpenLibrary") |

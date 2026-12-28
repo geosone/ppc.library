@@ -55,10 +55,16 @@ static const char lib_id[] = "ppc.library 46.41 (28.12.2026) SpeedUP PPC 1200 pr
 #define K_SETCACHE68K (-96)
 #define CACHE_ICACHEINV 10
 
-#define GLUE_SYMBOLS 128
+#define GLUE_SYMBOLS 320
 #define OBJECT_MAGIC 0x50555045UL           /* 'PUPE' */
 #define TASK_MAGIC   0x50555054UL           /* 'PUPT' */
 #define PORT_MAGIC   0x50555050UL           /* 'PUPP' */
+#define PLIST_MAGIC  0x5055504CUL           /* 'PUPL' */
+#define PLIST_PORTS  32
+#define TASK_BLOCK   288                    /* entry, eight arguments, saved registers for PPCFinishTask */
+#define PPCTASKTAG_EXTUSERDATA    0x8002001BUL
+#define PPCPORTLISTTAG_EXTENDEDSIGNALS 0x80026000UL
+#define PPCPORTLISTTAG_RECEIVEDSIGNALS 0x80026001UL
 #define MSG_MAGIC    0x5055504DUL           /* 'PUPM' */
 
 /* tags of ppclib/tasks.h and ppclib/message.h */
@@ -117,6 +123,12 @@ struct PPCPortObj {
     char name[32];
 };
 
+struct PPCPortList {                        /* several ports and a signal mask to wait for at once */
+    ULONG magic;
+    ULONG ext, received, count;
+    struct PPCPortObj *ports[PLIST_PORTS];
+};
+
 struct PPCMsgObj {
     struct Message msg;                     /* the reply port is the port it was created for */
     ULONG magic;
@@ -127,6 +139,7 @@ struct PPCMsgObj {
 
 struct PPCTask {                            /* what PPCCreateTask returns */
     struct Message start;                   /* handed to the task's 68k process, replied to a waiting creator */
+    struct Message ready;                   /* replied to the creator once the task's port exists */
     struct MinNode node;
     ULONG magic;
     struct PPCObject *object;
@@ -135,6 +148,7 @@ struct PPCTask {                            /* what PPCCreateTask returns */
     struct PPCPortObj *port;
     struct PPCMsgObj *startup;
     ULONG result;
+    ULONG extuser;
     UBYTE want_port, done, waiting;
     BYTE pri;
     char name[15 + 64];                     /* "PPC:MsgHandler " and the task's name */
@@ -788,6 +802,147 @@ static struct PPCMsgObj *P_WaitPort(REG(a0, struct PPCPortObj *port), REG(a6, st
     return port && port->magic == PORT_MAGIC ? (struct PPCMsgObj *)WaitPort(port->mp) : 0;
 }
 
+/* ---- port lists ---- */
+
+static struct PPCPortList *plist_create(struct PPCLibBase *base, struct PPCPortObj **ports, ULONG ext)
+{
+    struct ExecBase *SysBase = base->sysbase;
+    struct PPCPortList *pl = AllocMem(sizeof(*pl), MEMF_PUBLIC | MEMF_CLEAR);
+
+    if (!pl)
+        return 0;
+    pl->magic = PLIST_MAGIC;
+    pl->ext = ext;
+    for (; ports && *ports && pl->count < PLIST_PORTS; ports++)
+        if ((*ports)->magic == PORT_MAGIC)
+            pl->ports[pl->count++] = *ports;
+    return pl;
+}
+
+static ULONG plist_delete(struct PPCLibBase *base, struct PPCPortList *pl)
+{
+    struct ExecBase *SysBase = base->sysbase;
+
+    if (!pl || pl->magic != PLIST_MAGIC)
+        return 0;
+    pl->magic = 0;
+    FreeMem(pl, sizeof(*pl));
+    return 1;
+}
+
+static ULONG plist_add(struct PPCPortList *pl, struct PPCPortObj *port)
+{
+    if (!pl || pl->magic != PLIST_MAGIC || !port || port->magic != PORT_MAGIC || pl->count >= PLIST_PORTS)
+        return 0;
+    pl->ports[pl->count++] = port;
+    return 1;
+}
+
+static void plist_rem(struct PPCPortList *pl, struct PPCPortObj *port)
+{
+    ULONG i;
+
+    if (!pl || pl->magic != PLIST_MAGIC)
+        return;
+    for (i = 0; i < pl->count; i++)
+        if (pl->ports[i] == port) {
+            for (; i + 1 < pl->count; i++)
+                pl->ports[i] = pl->ports[i + 1];
+            pl->count--;
+            return;
+        }
+}
+
+static struct PPCPortObj *plist_ready(struct PPCPortList *pl)
+{
+    ULONG i;
+
+    for (i = 0; i < pl->count; i++)
+        if (pl->ports[i]->magic == PORT_MAGIC && pl->ports[i]->mp->mp_MsgList.lh_Head->ln_Succ)
+            return pl->ports[i];
+    return 0;
+}
+
+/* The first port with a message, or NULL when a signal of the extended mask came instead. The ports are
+ * looked at before and after waiting: a port's signal may have been taken already. To be called by the
+ * task that created the ports. */
+static struct PPCPortObj *plist_wait(struct PPCLibBase *base, struct PPCPortList *pl)
+{
+    struct ExecBase *SysBase = base->sysbase;
+    struct PPCPortObj *port;
+    ULONG mask, i;
+
+    if (!pl || pl->magic != PLIST_MAGIC)
+        return 0;
+    if ((port = plist_ready(pl))) {
+        pl->received = SetSignal(0, pl->ext) & pl->ext;
+        return port;
+    }
+    for (;;) {
+        mask = pl->ext;
+        for (i = 0; i < pl->count; i++)
+            mask |= 1UL << pl->ports[i]->mp->mp_SigBit;
+        pl->received = Wait(mask);
+        if ((port = plist_ready(pl)) || (pl->received & pl->ext))
+            return port;
+    }
+}
+
+static ULONG plist_get(struct PPCPortList *pl, ULONG attr)
+{
+    if (!pl || pl->magic != PLIST_MAGIC)
+        return 0;
+    return attr == PPCPORTLISTTAG_EXTENDEDSIGNALS ? pl->ext : attr == PPCPORTLISTTAG_RECEIVEDSIGNALS ? pl->received : 0;
+}
+
+static void plist_set(struct PPCPortList *pl, ULONG attr, ULONG value)
+{
+    if (pl && pl->magic == PLIST_MAGIC && attr == PPCPORTLISTTAG_EXTENDEDSIGNALS)
+        pl->ext = value;
+}
+
+/* -366 PPCCreatePortList(ports, signals)(a0,d0) */
+static struct PPCPortList *P_CreatePortList(REG(a0, struct PPCPortObj **ports), REG(d0, ULONG ext), REG(a6, struct PPCLibBase *base))
+{
+    return plist_create(base, ports, ext);
+}
+
+/* -372 PPCDeletePortList(list)(a0) */
+static ULONG P_DeletePortList(REG(a0, struct PPCPortList *pl), REG(a6, struct PPCLibBase *base))
+{
+    return plist_delete(base, pl);
+}
+
+/* -378 PPCAddPortList(list, port)(a0/a1) */
+static ULONG P_AddPortList(REG(a0, struct PPCPortList *pl), REG(a1, struct PPCPortObj *port))
+{
+    return plist_add(pl, port);
+}
+
+/* -384 PPCRemPortList(list, port)(a0/a1) */
+static void P_RemPortList(REG(a0, struct PPCPortList *pl), REG(a1, struct PPCPortObj *port))
+{
+    plist_rem(pl, port);
+}
+
+/* -390 PPCWaitPortList(list)(a0) */
+static struct PPCPortObj *P_WaitPortList(REG(a0, struct PPCPortList *pl), REG(a6, struct PPCLibBase *base))
+{
+    return plist_wait(base, pl);
+}
+
+/* -396 PPCGetPortListAttr(list, attribute)(a0,d0) */
+static ULONG P_GetPortListAttr(REG(a0, struct PPCPortList *pl), REG(d0, ULONG attr))
+{
+    return plist_get(pl, attr);
+}
+
+/* -402 PPCSetPortListAttr(list, attribute, value)(a0,d0,d1) */
+static void P_SetPortListAttr(REG(a0, struct PPCPortList *pl), REG(d0, ULONG attr), REG(d1, ULONG value))
+{
+    plist_set(pl, attr, value);
+}
+
 /* ---- tasks ---- */
 
 static void task_free(struct PPCLibBase *base, struct PPCTask *task)
@@ -819,6 +974,7 @@ static void task_handler(void)
     task = (struct PPCTask *)GetMsg(&me->pr_MsgPort);
     if (task->want_port)
         task->port = port_create(base, 0);
+    ReplyMsg(&task->ready);                 /* PPCCreateTask returns now: the port can be asked for at once */
     for (i = 0; i < sizeof(pp) / 4; i++)
         z[i] = 0;
     pp.PP_Code = (APTR)base->task_entry;
@@ -861,7 +1017,7 @@ static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, stru
     DOSBase = base->dosbase;
     task = AllocMem(sizeof(*task), MEMF_PUBLIC | MEMF_CLEAR);
     if (task)
-        task->block = (ULONG *)lib_call(base->kernel, K_ALLOCVEC32, 9 * 4, MEMF_PUBLIC | MEMF_CLEAR, 0, 0);
+        task->block = (ULONG *)lib_call(base->kernel, K_ALLOCVEC32, TASK_BLOCK, MEMF_PUBLIC | MEMF_CLEAR, 0, 0);
     np[n].ti_Tag = NP_Entry;       np[n++].ti_Data = (ULONG)task_handler;
     np[n].ti_Tag = NP_StackSize;   np[n++].ti_Data = 16384;
     while ((t = next_tag(&scan))) {
@@ -884,9 +1040,8 @@ static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, stru
                                       np[n].ti_Tag = NP_CloseError;  np[n++].ti_Data = FALSE; break;
         }
     }
-    if (wait)
-        done = CreateMsgPort();
-    if (!task || !task->block || (wait && !done)) {
+    done = CreateMsgPort();
+    if (!task || !task->block || !done) {
         if (task)
             task_free(base, task);
         if (done)
@@ -907,7 +1062,10 @@ static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, stru
     task->block[0] = object->entry;
     task->start.mn_Node.ln_Type = NT_MESSAGE;
     task->start.mn_Length = sizeof(*task);
-    task->start.mn_ReplyPort = done;
+    task->start.mn_ReplyPort = wait ? done : 0;
+    task->ready.mn_Node.ln_Type = NT_MESSAGE;
+    task->ready.mn_Length = sizeof(task->ready);
+    task->ready.mn_ReplyPort = done;
     for (i = 0; prefix[i]; i++)
         task->name[i] = prefix[i];
     for (; i < sizeof(task->name) - 1 && *name; i++)
@@ -934,8 +1092,12 @@ static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, stru
     PutMsg(&task->proc->pr_MsgPort, &task->start);
     if (error)
         *error = 0;
-    if (!wait)
+    WaitPort(done);                         /* the task's 68k process is set up */
+    GetMsg(done);
+    if (!wait) {
+        DeleteMsgPort(done);
         return (ULONG)task;
+    }
     WaitPort(done);
     GetMsg(done);
     DeleteMsgPort(done);
@@ -993,6 +1155,7 @@ static ULONG task_attr(struct PPCLibBase *base, struct PPCTask *task, struct Tag
             return 0;
         switch (t->ti_Tag) {
         case PPCTASKINFOTAG_NAME: case PPCTASKTAG_NAME:               return (ULONG)(task->name + 15);
+        case PPCTASKTAG_EXTUSERDATA:                                  return task->extuser;
         case PPCTASKINFOTAG_PRIORITY:                                 return (ULONG)(LONG)task->pri;
         case PPCTASKINFOTAG_STATE:                                    return task->done ? TS_REMOVED : task->waiting ? TS_WAIT : TS_READY;
         case PPCTASKINFOTAG_ELFOBJECT: case PPCTASKTAG_ELFOBJECT:     return (ULONG)task->object;
@@ -1079,12 +1242,14 @@ static ULONG P_Service(REG(d0, ULONG op), REG(d1, ULONG a), REG(d2, ULONG b), RE
     if (!base)
         return 0;
     SysBase = base->sysbase;
-    if (op == 13 || op == 17) {             /* the two that wait: shown as the task's state */
+    if (op == 13 || op == 17 || op == 44) { /* the ones that wait: shown as the task's state */
         me = task_find(base, 0);
         if (me)
             me->waiting = 1;
         if (op == 17)
             result = Wait(a);
+        else if (op == 44)
+            result = (ULONG)plist_wait(base, (struct PPCPortList *)a);
         else
             result = a && ((struct PPCPortObj *)a)->magic == PORT_MAGIC ? (ULONG)WaitPort(((struct PPCPortObj *)a)->mp) : 0;
         if (me)
@@ -1121,6 +1286,23 @@ static ULONG P_Service(REG(d0, ULONG op), REG(d1, ULONG a), REG(d2, ULONG b), RE
     }
     case 27: one[0].ti_Tag = a; one[0].ti_Data = 0; one[1].ti_Tag = TAG_END;
              return P_GetAttrs(one, base);
+    case 28: me = task_find(base, 0); return me ? (ULONG)me->block : 0;
+    case 29: for (result = 0; result < b; result++)                 /* text to the serial port */
+                 raw_putc(SysBase, ((const UBYTE *)a)[result]);
+             return b;
+    case 30: me = task_find(base, 0);
+             if (me && a == PPCTASKTAG_EXTUSERDATA)
+                 me->extuser = b;
+             return 0;
+    case 31: return a ? call_hook((APTR)a, (APTR)b, (APTR)c) : 0;   /* class dispatcher of a boopsi object */
+    case 32: return (ULONG)P_LoadObject((const char *)a, base);
+    case 33: P_UnLoadObject((struct PPCObject *)a, base); return 0;
+    case 40: return (ULONG)plist_create(base, (struct PPCPortObj **)a, b);
+    case 41: return plist_delete(base, (struct PPCPortList *)a);
+    case 42: return plist_add((struct PPCPortList *)a, (struct PPCPortObj *)b);
+    case 43: plist_rem((struct PPCPortList *)a, (struct PPCPortObj *)b); return 0;
+    case 45: return plist_get((struct PPCPortList *)a, b);
+    case 46: plist_set((struct PPCPortList *)a, b, c); return 0;
     case 14: return (ULONG)AllocSignal((LONG)a);
     case 15: FreeSignal((LONG)a); return 0;
     case 16: return SetSignal(a, b);
@@ -1216,8 +1398,8 @@ static const APTR functions[] = {
     N(204), N(210), N(216), N(222), N(228), N(234), N(240), N(246), N(252), N(258),
     N(264), (APTR)P_CreatePort, (APTR)P_DeletePort, (APTR)P_ObtainPort, (APTR)P_ReleasePort,    /* -270 to -288 */
     (APTR)P_CreateMessage, (APTR)P_DeleteMessage, (APTR)P_GetMessageAttr, (APTR)P_GetMessage,   /* -294 to -312 */
-    N(318), (APTR)P_ReplyMessage, (APTR)P_SendMessage, (APTR)P_WaitPort, N(342),    /* -324 to -336 */ N(348), N(354), N(360), N(366), N(372), N(378),
-    N(384), N(390), N(396), N(402),
+    N(318), (APTR)P_ReplyMessage, (APTR)P_SendMessage, (APTR)P_WaitPort, N(342),    /* -324 to -336 */ N(348), N(354), N(360), (APTR)P_CreatePortList, (APTR)P_DeletePortList, (APTR)P_AddPortList,
+    (APTR)P_RemPortList, (APTR)P_WaitPortList, (APTR)P_GetPortListAttr, (APTR)P_SetPortListAttr,   /* -384 to -402 */
     (APTR)P_LoadObjectTagList,                                                      /* -408 */
     N(414), N(420), N(426), N(432), N(438), N(444), N(450), N(456),
     (APTR)-1

@@ -5,7 +5,7 @@ SpeedUP PPC 1200 accelerator project. It stands beside the WarpOS-compatible `po
 (for this project: https://github.com/geosone/powerpc.library): both libraries are front ends of one
 shared PowerPC kernel, neither calls the other, so PowerUp and WarpOS programs can run side by side.
 
-## State (2026-12-28): objects load and run, tasks, ports, messages and signals work
+## State (2026-12-28): objects load and run; tasks, ports, messages, signals, semaphores, port lists work
 
 Tried in an emulator only (FS-UAE with a model of the card); nothing has run on hardware.
 
@@ -20,7 +20,17 @@ Tried in an emulator only (FS-UAE with a model of the card); nothing has run on 
   (`doc/functions.md`, section Tasks). Shown with an own task test (arguments, names, port, messages both
   ways, signal, named port) and with the developer kit's unchanged examples `Tasks/Startup` +
   `StartupPPC.elf` and `TaskSignalTest.elf` together with its tools `PPCShowTasks` and `PPCSignalTask`.
-- The PowerPC side (`src/glue_ppc.c`) offers 62 of the roughly 180 names PowerUP programs can import.
+- The PowerPC side (`src/glue_ppc.c`) offers 169 of the 180 names in the developer kit's list of importable
+  names (`doc/functions.md` names the eleven that are missing).
+- Semaphores (the kernel's, on the PowerPC only), port lists, the 64-bit helpers a compiler calls, the
+  printf family, measuring timer objects, `PPCFinishTask`. Shown with own tests: two tasks raising one
+  counter 150000 times each under a semaphore (complete; without the lock steps are lost), a named
+  semaphore, deletion while obtained; a port list with two ports and a signal; 64-bit division, remainder
+  and conversions against values computed on the host. The developer kit's message examples Msg2 to Msg7
+  and its timer example run unchanged.
+- Slow so far: a call from the PowerPC to the 68k and back takes about 4 ms in our emulator set-up (the
+  kit's timer example measures 0.0040 s; on the Phase5 library on an emulated Blizzard PPC it measures
+  0.00013 s). A thousand messages with replies take about 28 s. Where the time goes is not found yet.
 - Programs from Aminet, run unchanged (not looked into): the PowerUP build of `bzip2` (util/arc/bzip2) packs a
   250 KB file into the same archive, byte for byte, as its WarpOS build on `powerpc.library`, and the host's
   bzip2 unpacks it to the input; `sploiner` (misc/unix/sploinerppc) splits a file; `unlzx.elf` and
@@ -43,7 +53,7 @@ Tried in an emulator only (FS-UAE with a model of the card); nothing has run on 
   output. The missing text is explained by the task model (68k calls run in the task's own process, whose
   handles are NIL:), and our library now does the same. The check that fails there is the return value of
   PPCprintf, which ours gives as the character count: still open.
-- Open: stopping, starting and removing a running task, exception hooks, semaphores, port lists, tags of loaded objects (`PPCGetObjectAttrs`), the other
+- Open: stopping, starting and removing a running task, exception hooks, notifying timers, shared ELF libraries (`PPCOpenLibrary`), tags of loaded objects (`PPCGetObjectAttrs`), the other
   imported names, asynchronous 68k calls, cache modes of `struct Caos`, the string argument of programs
   started from the shell (ELF LoadSeg patch). What `PPCRunObject` hands to the program besides the argument
   in r3 is not documented; the examples do not depend on it. The processor number for a 750 (8) is not in
