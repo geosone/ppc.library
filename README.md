@@ -20,7 +20,14 @@ Tried in an emulator only (FS-UAE with a model of the card); nothing has run on 
   (`doc/functions.md`, section Tasks). Shown with an own task test (arguments, names, port, messages both
   ways, signal, named port) and with the developer kit's unchanged examples `Tasks/Startup` +
   `StartupPPC.elf` and `TaskSignalTest.elf` together with its tools `PPCShowTasks` and `PPCSignalTask`.
-- The PowerPC side (`src/glue_ppc.c`) offers 29 of the roughly 180 names PowerUP programs can import.
+- The PowerPC side (`src/glue_ppc.c`) offers 62 of the roughly 180 names PowerUP programs can import.
+- Programs from Aminet, run unchanged (not looked into): the PowerUP build of `bzip2` (util/arc/bzip2) packs a
+  250 KB file into the same archive, byte for byte, as its WarpOS build on `powerpc.library`, and the host's
+  bzip2 unpacks it to the input; `sploiner` (misc/unix/sploinerppc) splits a file; `unlzx.elf` and
+  `musicin.elf` start (the latter up to its question for a file name). `dhryPPC` (util/moni/DhrystonePPC)
+  opens CONSOLE: and asks there for its run count, so it needs a keyboard: not run to the end.
+  `ProfilePPC` (dev/misc) starts and needs `PPCGetObjectAttrs` and stopping/starting of tasks, which are
+  not there.
 - Shown in the emulator, with `powerpc.library` not in memory: own test objects (data relocations, commons,
   calls into the 68k side, text output) through our probe and through the developer kit's `PPCLoad`; the
   kit's examples `memory.elf` and `callm68ksync.elf`; `PPCCallOS`; loading from memory; twenty runs

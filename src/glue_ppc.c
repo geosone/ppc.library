@@ -284,3 +284,162 @@ void PPCFreeSignal(ULONG number)                { service(15, number, 0, 0, 0, 0
 ULONG PPCSetSignal(ULONG set, ULONG mask)       { return service(16, set, mask, 0, 0, 0); }
 ULONG PPCWait(ULONG mask)                       { return service(17, mask, 0, 0, 0, 0); }
 ULONG PPCSignal(void *task, ULONG signals)      { return service(18, (ULONG)task, signals, 0, 0, 0); }
+ULONG PPCSignalTask(void *task, ULONG signals)  { return service(18, (ULONG)task, signals, 0, 0, 0); }
+
+/* ---- files: dos.library, in the task's 68k process ---- */
+
+ULONG PPCOpen(char *name, long mode)            { return service(20, (ULONG)name, (ULONG)mode, 0, 0, 0); }
+long PPCClose(ULONG file)                       { return (long)service(21, file, 0, 0, 0, 0); }
+long PPCRead(ULONG file, void *buffer, long length)  { return (long)service(22, file, (ULONG)buffer, (ULONG)length, 0, 0); }
+long PPCWrite(ULONG file, void *buffer, long length) { return (long)service(23, file, (ULONG)buffer, (ULONG)length, 0, 0); }
+long PPCSeek(ULONG file, long position, long mode)   { return (long)service(24, file, (ULONG)position, (ULONG)mode, 0, 0); }
+ULONG PPCOutput(void)                           { return service(25, 0, 0, 0, 0, 0); }
+ULONG PPCInput(void)                            { return service(26, 0, 0, 0, 0, 0); }
+ULONG PPCGetAttr(ULONG tag)                     { return service(27, tag, 0, 0, 0, 0); }
+
+/* ---- small things that need no other side ---- */
+
+ULONG PPCVersion(void)                          { return 46; }
+ULONG PPCRevision(void)                         { return 41; }
+unsigned char PPCReadByte(unsigned char *a)     { return *a; }
+unsigned short PPCReadWord(unsigned short *a)   { return *a; }
+ULONG PPCReadLong(ULONG *a)                     { return *a; }
+void PPCWriteByte(unsigned char *a, unsigned char v)    { *a = v; }
+void PPCWriteWord(unsigned short *a, unsigned short v)  { *a = v; }
+void PPCWriteLong(ULONG *a, ULONG v)            { *a = v; }
+
+struct PNode { struct PNode *succ, *pred; unsigned char type; signed char pri; char *name; };
+struct PList { struct PNode *head, *tail, *tailpred; };
+
+void PPCNewList(struct PList *l)
+{
+    l->head = (struct PNode *)&l->tail;
+    l->tail = 0;
+    l->tailpred = (struct PNode *)&l->head;
+}
+void PPCInsert(struct PList *l, struct PNode *n, struct PNode *after)
+{
+    if (!after)
+        after = (struct PNode *)&l->head;
+    n->succ = after->succ;
+    n->pred = after;
+    after->succ->pred = n;
+    after->succ = n;
+}
+void PPCAddHead(struct PList *l, struct PNode *n)   { PPCInsert(l, n, 0); }
+void PPCAddTail(struct PList *l, struct PNode *n)   { PPCInsert(l, n, l->tailpred); }
+void PPCRemove(struct PNode *n)
+{
+    n->pred->succ = n->succ;
+    n->succ->pred = n->pred;
+}
+struct PNode *PPCRemHead(struct PList *l)
+{
+    struct PNode *n = l->head;
+
+    if (!n->succ)
+        return 0;
+    PPCRemove(n);
+    return n;
+}
+struct PNode *PPCRemTail(struct PList *l)
+{
+    struct PNode *n = l->tailpred;
+
+    if (!n->pred)
+        return 0;
+    PPCRemove(n);
+    return n;
+}
+void PPCEnqueue(struct PList *l, struct PNode *n)
+{
+    struct PNode *at = l->head;
+
+    while (at->succ && at->pri >= n->pri)
+        at = at->succ;
+    PPCInsert(l, n, at->pred);
+}
+struct PNode *PPCFindName(struct PList *l, char *name)
+{
+    struct PNode *n;
+    const char *a, *b;
+
+    for (n = l->head; n->succ; n = n->succ) {
+        if (!n->name)
+            continue;
+        for (a = n->name, b = name; *a && *a == *b; a++, b++)
+            ;
+        if (*a == *b)
+            return n;
+    }
+    return 0;
+}
+
+struct PTag { ULONG tag, data; };
+
+struct PTag *PPCNextTagItem(struct PTag **state)
+{
+    struct PTag *t = *state;
+
+    while (t) {
+        switch (t->tag) {
+        case 0:  *state = 0; return 0;                              /* TAG_DONE */
+        case 1:  t++; break;                                        /* TAG_IGNORE */
+        case 2:  t = (struct PTag *)t->data; break;                 /* TAG_MORE */
+        case 3:  t += t->data + 1; break;                           /* TAG_SKIP */
+        default: *state = t + 1; return t;
+        }
+    }
+    *state = 0;
+    return 0;
+}
+struct PTag *PPCFindTagItem(ULONG tag, struct PTag *list)
+{
+    struct PTag *t;
+
+    while ((t = PPCNextTagItem(&list)))
+        if (t->tag == tag)
+            return t;
+    return 0;
+}
+ULONG PPCGetTagData(ULONG tag, ULONG otherwise, struct PTag *list)
+{
+    struct PTag *t = PPCFindTagItem(tag, list);
+
+    return t ? t->data : otherwise;
+}
+
+unsigned int strlen(const char *s)
+{
+    unsigned int n = 0;
+
+    while (s[n])
+        n++;
+    return n;
+}
+char *strcpy(char *to, const char *from)
+{
+    char *t = to;
+
+    while ((*t++ = *from++))
+        ;
+    return to;
+}
+int strcmp(const char *a, const char *b)
+{
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+void *memcpy(void *to, const void *from, unsigned int n)
+{
+    unsigned char *t = to;
+    const unsigned char *f = from;
+
+    while (n--)
+        *t++ = *f++;
+    return to;
+}
+

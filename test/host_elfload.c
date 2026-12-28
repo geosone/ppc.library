@@ -44,7 +44,7 @@ static void placed(void *c, int kind, const char *name, elf_u32 addr, elf_u32 si
 
 int main(int argc, char **argv)
 {
-    struct elf_ops ops = { NULL, t_alloc, t_free, i_alloc, resolve, define, placed };
+    struct elf_ops ops = { NULL, t_alloc, t_free, i_alloc, resolve, define, placed, 0 };
     struct elf_object obj;
     unsigned char *file;
     long len;

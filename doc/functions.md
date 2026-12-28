@@ -146,4 +146,12 @@ Carried inside the library as a relocatable ELF object (`src/glue_ppc.c`) and lo
 | PPCCreatePort, PPCDeletePort, PPCObtainPort, PPCReleasePort | as the 68k functions |
 | PPCCreateMessage, PPCDeleteMessage, PPCSendMessage, PPCGetMessage, PPCGetMessageAttr, PPCReplyMessage, PPCWaitPort | as the 68k functions |
 | PPCAllocSignal, PPCFreeSignal, PPCSetSignal, PPCWait, PPCSignal | the signals of the task's 68k process |
-| every other name of the developer kit (about 150) | not there; loading an object that uses one fails and names the symbol on the serial port |
+| PPCSignalTask | as PPCSignal |
+| PPCOpen, PPCClose, PPCRead, PPCWrite, PPCSeek, PPCOutput, PPCInput | dos.library, called in the task's 68k process |
+| PPCGetAttr | as the 68k PPCGetAttrs with one tag |
+| PPCVersion, PPCRevision | 46 and 41 |
+| PPCReadByte/Word/Long, PPCWriteByte/Word/Long | plain memory access |
+| PPCNewList, PPCAddHead, PPCAddTail, PPCInsert, PPCRemove, PPCRemHead, PPCRemTail, PPCEnqueue, PPCFindName | exec-style lists, done on the PowerPC |
+| PPCNextTagItem, PPCFindTagItem, PPCGetTagData | tag lists, done on the PowerPC |
+| strlen, strcpy, strcmp, memcpy | plain C |
+| every other name of the developer kit (about 120) | not there; loading an object that uses one fails and names every missing symbol on the serial port ("missing: PPCOpen") |

@@ -28,6 +28,7 @@ struct elf_ops {
     elf_u32 (*resolve)(void *ctx, const char *name);                       /* 0 = not known */
     void (*define)(void *ctx, const char *name, elf_u32 addr);             /* optional: every global symbol the object defines */
     void (*placed)(void *ctx, int kind, const char *name, elf_u32 addr, elf_u32 size);  /* optional: 's' section, 'c' common, 'g' gate */
+    void (*missing)(void *ctx, const char *name);                          /* optional: after ELF_E_SYMBOL, every symbol nothing knows */
 };
 
 struct elf_object {

@@ -382,6 +382,14 @@ int elf_load(const unsigned char *file, elf_u32 len, const struct elf_ops *ops, 
     c.ops = ops;
     c.obj = obj;
     rc = load(&c);
+    if (rc == ELF_E_SYMBOL && ops->missing && c.sym && c.str)      /* name them all, not only the first one met */
+        for (i = 1; i < c.nsym; i++) {
+            const unsigned char *s = c.sym + i * 16;
+            const char *name = name_at(c.str, c.strsize, RD32(s));
+
+            if (RD16(s + 14) == 0 && (s[12] >> 4) != 2 && name[0] && !ops->resolve(ops->ctx, name))
+                ops->missing(ops->ctx, name);
+        }
     if (c.sec_off)
         ops->tmp_free(ops->ctx, c.sec_off, c.shnum * 4);
     if (c.sym_val)

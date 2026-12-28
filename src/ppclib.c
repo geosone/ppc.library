@@ -55,7 +55,7 @@ static const char lib_id[] = "ppc.library 46.41 (28.12.2026) SpeedUP PPC 1200 pr
 #define K_SETCACHE68K (-96)
 #define CACHE_ICACHEINV 10
 
-#define GLUE_SYMBOLS 64
+#define GLUE_SYMBOLS 128
 #define OBJECT_MAGIC 0x50555045UL           /* 'PUPE' */
 #define TASK_MAGIC   0x50555054UL           /* 'PUPT' */
 #define PORT_MAGIC   0x50555050UL           /* 'PUPP' */
@@ -334,6 +334,13 @@ static void glue_define(void *ctx, const char *name, elf_u32 addr)
         say("ppc.library: symbol table of the PowerPC side is full\n");
 }
 
+static void say_missing(void *ctx, const char *name)
+{
+    say("ppc.library: missing: ");
+    say(name);
+    say("\n");
+}
+
 static void say_failure(const char *what, int rc, struct elf_object *obj)
 {
     say("ppc.library: ");
@@ -365,12 +372,13 @@ static void P_Write68k(REG(a0, char *text), REG(d0, ULONG length))
 static ULONG P_Service(REG(d0, ULONG op), REG(d1, ULONG a), REG(d2, ULONG b), REG(d3, ULONG c), REG(d4, ULONG d),
                        REG(d5, ULONG e));
 
+static ULONG P_GetAttrs(REG(a0, struct TagItem *tags), REG(a6, struct PPCLibBase *base));
 /* kernel table, dos.library and our PowerPC side: on first use, not in the library's start (that runs
  * on the small stack of the system's library loader) */
 static int prepare(struct PPCLibBase *base)
 {
     struct ExecBase *SysBase = base->sysbase;
-    struct elf_ops ops = { base, tmp_alloc, tmp_free, image_alloc, no_symbol, glue_define, 0 };
+    struct elf_ops ops = { base, tmp_alloc, tmp_free, image_alloc, no_symbol, glue_define, 0, 0 };
     struct elf_object obj;
     ULONG *var;
     int rc;
@@ -412,7 +420,7 @@ static int prepare(struct PPCLibBase *base)
 static struct PPCObject *load_image(struct PPCLibBase *base, const char *what, const UBYTE *file, ULONG length)
 {
     struct ExecBase *SysBase = base->sysbase;
-    struct elf_ops ops = { base, tmp_alloc, tmp_free, image_alloc, glue_symbol, 0, 0 };
+    struct elf_ops ops = { base, tmp_alloc, tmp_free, image_alloc, glue_symbol, 0, 0, say_missing };
     struct elf_object obj;
     struct PPCObject *object;
     int rc;
@@ -1098,6 +1106,21 @@ static ULONG P_Service(REG(d0, ULONG op), REG(d1, ULONG a), REG(d2, ULONG b), RE
     case 11: return msg_attr((struct PPCMsgObj *)a, b);
     case 12: if (!a || ((struct PPCMsgObj *)a)->magic != MSG_MAGIC) return 0;
              ReplyMsg((struct Message *)a); return 1;
+    case 20: case 21: case 22: case 23: case 24: case 25: case 26: {    /* files, through dos.library */
+        struct Library *DOSBase = base->dosbase;
+
+        switch (op) {
+        case 20: return (ULONG)Open((STRPTR)a, (LONG)b);
+        case 21: return (ULONG)Close((BPTR)a);
+        case 22: return (ULONG)Read((BPTR)a, (APTR)b, (LONG)c);
+        case 23: return (ULONG)Write((BPTR)a, (APTR)b, (LONG)c);
+        case 24: return (ULONG)Seek((BPTR)a, (LONG)b, (LONG)c);
+        case 25: return (ULONG)Output();
+        default: return (ULONG)Input();
+        }
+    }
+    case 27: one[0].ti_Tag = a; one[0].ti_Data = 0; one[1].ti_Tag = TAG_END;
+             return P_GetAttrs(one, base);
     case 14: return (ULONG)AllocSignal((LONG)a);
     case 15: FreeSignal((LONG)a); return 0;
     case 16: return SetSignal(a, b);
