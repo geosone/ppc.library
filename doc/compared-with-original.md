@@ -69,3 +69,28 @@ Equal on both on the PowerPC side, among others: Add, Neg, Mul, Div, Mod (positi
 32, Cmp64p, all list functions except FindName, tag functions including TAG_MORE and TAG_IGNORE, memory
 access functions, file read/write/seek, message data/length/id, signal allocation, Wait and SetSignal,
 semaphore attempt and lookup by name.
+
+## What another ppc.library emulation does at these points
+
+Read in its source for comparison (nothing taken over; its licence is unanswered). another ppc.library emulation is a
+ppc.library emulation on top of WarpOS and was used with real PowerUP programs for years, so where it
+differs from the original without harm, that difference is unlikely to matter to programs.
+
+| Subject | Phase5 46.35 | another ppc.library emulation | This library |
+|---|---|---|---|
+| PPCprintf return | characters + 1 | characters | characters + 1 |
+| Fresh message type | NT_FREEMSG | NT_FREEMSG | NT_FREEMSG |
+| Second semaphore of one name | created | refused, ALREADYEXISTS | refused, ALREADYEXISTS |
+| PPCObtainPort, unknown name | error word 0 | NOTFOUND | NOTFOUND |
+| PPCGetTaskAttr NAME, STACKSIZE | 0, 0x4000 | the name, the real stack size | the name, 0x80000 |
+| PPCFindName | finds nothing | works (WarpOS FindNamePPC) | works |
+| Timer ticks per second | 7,500,000 | 1,000,000 | 1,000,000 |
+| strcmp, strings differ | -1 | -1 | difference of the characters |
+| PPCSub64 | b - a | a - b (its history: "still incorrect in original") | a - b |
+| PPCDivRem64 | unsigned | unsigned | signed |
+| PPCAsr64, small counts | upper half unchanged | upper half unchanged | arithmetic shift |
+| PPCDeleteTask | - | since its 0.9 the task is not removed but left waiting; an option restores removal | removes an ended task |
+
+So this library agrees with another ppc.library emulation wherever another ppc.library emulation left the original's behaviour for something
+sensible, and differs from both in three places where both compute oddly (strcmp, DivRem64, Asr64).
+
