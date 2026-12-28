@@ -7,8 +7,8 @@ emulated Blizzard PPC with its firmware. Nothing here was seen on hardware.
 
 Test objects that do not judge but record what the library answers, one word per question
 (`t13_probe`, `t14_probe2`, `t15_probe3` in the SpeedUP tree under `sim/fsuae/pup/`, labels beside them).
-The same object file runs on both libraries and the two tables are compared. About 240 questions so far, on
-the PowerPC side only; the 68k functions are compared through the judging task and port list objects.
+The same object file runs on both libraries and the two tables are compared. About 240 questions on the
+PowerPC side; 66 on the 68k side with a 68k tool of the same kind (`sim/fsuae/pupprobe68k.c`).
 
 Covered: formatted output, memory, pools, 64-bit arithmetic, lists, tag lists, strings, memory access,
 files, ports, messages, signals, semaphores, timer ticks, task attributes, system attributes.
@@ -35,6 +35,8 @@ function of its own.
 | Timer ticks per second | 7,500,000 | 1,000,000 |
 | 50 Hz notifying timer | works | not there |
 | PPCDeleteTask after the task ended | did not come back in our test | returns 1 |
+| 68k PPCFindTask, unknown name | did not come back in our test | NULL |
+| 68k port list functions Add/Rem/Delete | no stable return value | 1 / 2 / 1 |
 | PPCGetAttr CPUPLL, unknown tag | 0xC0000000, 0xFE | 10, 0 |
 
 ## Where the original computes differently (measured)
@@ -56,7 +58,11 @@ original" (its arithmetic shift kept the original's behaviour).
 | strcmp | 0 when equal, -1 otherwise | difference of the first differing characters |
 | PPCFindName | found none of four names in a list | finds them |
 
-Equal on both, among others: Add, Neg, Mul, Div, Mod (positive divisor), And, Or, Xor, Asl, Lsr by 4 and
+Equal on both on the 68k side: memory, pools (also the Vec forms), memory access functions including
+PPCWriteLongFlush, loading a missing file, named and unnamed ports, obtain and release, messages (type,
+length, id, data, reply), port lists (wait on a message and on a further signal, received signals).
+
+Equal on both on the PowerPC side, among others: Add, Neg, Mul, Div, Mod (positive divisor), And, Or, Xor, Asl, Lsr by 4 and
 32, Cmp64p, all list functions except FindName, tag functions including TAG_MORE and TAG_IGNORE, memory
 access functions, file read/write/seek, message data/length/id, signal allocation, Wait and SetSignal,
 semaphore attempt and lookup by name.

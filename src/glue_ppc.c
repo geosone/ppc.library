@@ -98,6 +98,22 @@ void PPCFreePooled(void *pool, void *mem, ULONG size)
     KERNEL(K_FREEPOOLEDPPC, void (*)(void *, void *, void *, ULONG))(PPCKernelBase, pool, mem, size);
 }
 
+void *PPCAllocVecPooled(void *pool, ULONG size)     /* keeps the size in front of the memory */
+{
+    ULONG *mem = PPCAllocPooled(pool, size + 8);
+
+    if (!mem)
+        return 0;
+    mem[0] = size + 8;
+    return mem + 2;
+}
+
+void PPCFreeVecPooled(void *pool, void *mem)
+{
+    if (mem)
+        PPCFreePooled(pool, (ULONG *)mem - 2, ((ULONG *)mem)[-2]);
+}
+
 static ULONG call68k(struct Caos *caos, void *code, int offset)
 {
     struct PPCArgs pp;
@@ -650,6 +666,11 @@ void PPCCacheFlush(void *start, ULONG length)
     KERNEL(K_SETCACHE, void (*)(void *, ULONG, void *, ULONG))(PPCKernelBase, CACHE_ICACHEINV, start, length);
 }
 void PPCCacheFlushAll(void)                     { PPCCacheFlush(0, 0); }
+void PPCCacheInvalid(void *start, ULONG length)     /* drops the lines without writing them back */
+{
+    KERNEL(K_SETCACHE, void (*)(void *, ULONG, void *, ULONG))(PPCKernelBase, 11, start, length);
+    KERNEL(K_SETCACHE, void (*)(void *, ULONG, void *, ULONG))(PPCKernelBase, CACHE_ICACHEINV, start, length);
+}
 
 /* ---- semaphores: the kernel's semaphores, entirely on the PowerPC ---- */
 

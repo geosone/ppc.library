@@ -934,8 +934,13 @@ static void P_RemPortList(REG(a0, struct PPCPortList *pl), REG(a1, struct PPCPor
 }
 
 /* -390 PPCWaitPortList(list)(a0) */
-static struct PPCPortObj *P_WaitPortList(REG(a0, struct PPCPortList *pl), REG(a6, struct PPCLibBase *base))
+static struct PPCPortObj *P_WaitPortList(REG(a0, struct PPCPortList *pl), REG(a1, struct PPCPortList *other),
+                                         REG(a6, struct PPCLibBase *base))
 {
+    /* the published pragma file has the list in a0, the fd file in a1: take the one that is a list */
+    if ((!pl || (((ULONG)pl & 1) == 0 && pl->magic != PLIST_MAGIC)) && other && ((ULONG)other & 1) == 0 &&
+        other->magic == PLIST_MAGIC)
+        pl = other;
     return plist_wait(base, pl);
 }
 
@@ -1342,6 +1347,92 @@ static void P_FreeVec(REG(a1, APTR memory), REG(a6, struct PPCLibBase *base))
         lib_call(base->kernel, K_FREEVEC32, 0, 0, 0, (ULONG)memory);
 }
 
+/* -156 to -228: plain memory access; the Flush form has nothing more to do here (one memory, the
+ * caches of both processors see the same bytes once the PowerPC reads them: not shown for a cached line) */
+static ULONG P_ReadLong(REG(a0, ULONG *address))                        { return *address; }
+static void P_WriteLong(REG(a0, ULONG *address), REG(d0, ULONG value))  { *address = value; }
+static ULONG P_ReadWord(REG(a0, UWORD *address))                        { return *address; }
+static void P_WriteWord(REG(a0, UWORD *address), REG(d0, ULONG value))  { *address = (UWORD)value; }
+static ULONG P_ReadByte(REG(a0, UBYTE *address))                        { return *address; }
+static void P_WriteByte(REG(a0, UBYTE *address), REG(d0, ULONG value))  { *address = (UBYTE)value; }
+
+/* -234 to -264: pools on the 68k side. A pool is a list of blocks from the kernel's memory, each with
+ * a 32-byte header in front, so the memory keeps the alignment of PPCAllocVec. Not the kernel's PowerPC
+ * pools: a pool made here is used here. */
+#define POOL_MAGIC 0x50555050UL             /* 'PUPP' */
+struct PPCPool {
+    struct MinList blocks;
+    ULONG magic, flags;
+};
+struct PPCPoolBlock {
+    struct MinNode node;
+    ULONG magic, size, pad[4];
+};
+
+static struct PPCPool *P_CreatePool(REG(d0, ULONG flags), REG(d1, ULONG puddle), REG(d2, ULONG threshold),
+                                    REG(a6, struct PPCLibBase *base))
+{
+    struct PPCPool *pool;
+
+    if (!prepare(base))
+        return 0;
+    pool = (struct PPCPool *)lib_call(base->kernel, K_ALLOCVEC32, sizeof(*pool), MEMF_PUBLIC | MEMF_CLEAR, 0, 0);
+    if (pool) {
+        pool->blocks.mlh_Head = (struct MinNode *)&pool->blocks.mlh_Tail;
+        pool->blocks.mlh_TailPred = (struct MinNode *)&pool->blocks.mlh_Head;
+        pool->magic = POOL_MAGIC;
+        pool->flags = flags;
+    }
+    return pool;
+}
+
+static APTR P_AllocPooled(REG(a0, struct PPCPool *pool), REG(d0, ULONG size), REG(a6, struct PPCLibBase *base))
+{
+    struct ExecBase *SysBase = base->sysbase;
+    struct PPCPoolBlock *block;
+
+    if (!pool || pool->magic != POOL_MAGIC || !size)
+        return 0;
+    block = (struct PPCPoolBlock *)lib_call(base->kernel, K_ALLOCVEC32, size + sizeof(*block), pool->flags, 0, 0);
+    if (!block)
+        return 0;
+    block->magic = POOL_MAGIC;
+    block->size = size;
+    Forbid();
+    AddTail((struct List *)&pool->blocks, (struct Node *)&block->node);
+    Permit();
+    return block + 1;
+}
+
+static void P_FreePooled(REG(a0, struct PPCPool *pool), REG(a1, APTR memory), REG(a6, struct PPCLibBase *base))
+{
+    struct ExecBase *SysBase = base->sysbase;
+    struct PPCPoolBlock *block = (struct PPCPoolBlock *)memory - 1;
+
+    if (!pool || pool->magic != POOL_MAGIC || !memory || block->magic != POOL_MAGIC)
+        return;
+    Forbid();
+    Remove((struct Node *)&block->node);
+    Permit();
+    block->magic = 0;
+    lib_call(base->kernel, K_FREEVEC32, 0, 0, 0, (ULONG)block);
+}
+
+static void P_DeletePool(REG(a0, struct PPCPool *pool), REG(a6, struct PPCLibBase *base))
+{
+    struct ExecBase *SysBase = base->sysbase;
+    struct PPCPoolBlock *block;
+
+    if (!pool || pool->magic != POOL_MAGIC)
+        return;
+    while ((block = (struct PPCPoolBlock *)RemHead((struct List *)&pool->blocks))) {
+        block->magic = 0;
+        lib_call(base->kernel, K_FREEVEC32, 0, 0, 0, (ULONG)block);
+    }
+    pool->magic = 0;
+    lib_call(base->kernel, K_FREEVEC32, 0, 0, 0, (ULONG)pool);
+}
+
 /* -138 PPCGetAttrs(tags)(a0): the value for the first tag it knows; ti_Data is the processor number */
 static ULONG P_GetAttrs(REG(a0, struct TagItem *tags), REG(a6, struct PPCLibBase *base))
 {
@@ -1403,9 +1494,11 @@ static const APTR functions[] = {
     N(72), N(78), (APTR)P_CreateTask, (APTR)P_DeleteTask, (APTR)P_SignalTask, (APTR)P_FindTask,   /* -84 to -102 */
     N(108), N(114), N(120), N(126), (APTR)P_GetTaskAttrs,                           /* -132 */
     (APTR)P_GetAttrs,                                                               /* -138 */
-    N(144), N(150), N(156), N(162), N(168), N(174), N(180), N(186), N(192), N(198),
-    N(204), N(210), N(216), N(222), N(228), N(234), N(240), N(246), N(252), N(258),
-    N(264), (APTR)P_CreatePort, (APTR)P_DeletePort, (APTR)P_ObtainPort, (APTR)P_ReleasePort,    /* -270 to -288 */
+    N(144), N(150), (APTR)P_ReadLong, (APTR)P_WriteLong, N(168), N(174), N(180), N(186), N(192), N(198),
+    (APTR)P_WriteLong, (APTR)P_ReadWord, (APTR)P_WriteWord, (APTR)P_ReadByte, (APTR)P_WriteByte,   /* -204 to -228 */
+    (APTR)P_CreatePool, (APTR)P_DeletePool, (APTR)P_AllocPooled, (APTR)P_FreePooled,                /* -234 to -252 */
+    (APTR)P_AllocPooled, (APTR)P_FreePooled,                                    /* -258 -264: the Vec forms */
+    (APTR)P_CreatePort, (APTR)P_DeletePort, (APTR)P_ObtainPort, (APTR)P_ReleasePort,    /* -270 to -288 */
     (APTR)P_CreateMessage, (APTR)P_DeleteMessage, (APTR)P_GetMessageAttr, (APTR)P_GetMessage,   /* -294 to -312 */
     N(318), (APTR)P_ReplyMessage, (APTR)P_SendMessage, (APTR)P_WaitPort, N(342),    /* -324 to -336 */ N(348), N(354), N(360), (APTR)P_CreatePortList, (APTR)P_DeletePortList, (APTR)P_AddPortList,
     (APTR)P_RemPortList, (APTR)P_WaitPortList, (APTR)P_GetPortListAttr, (APTR)P_SetPortListAttr,   /* -384 to -402 */

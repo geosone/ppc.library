@@ -26,25 +26,25 @@ Phase5 PowerUp developer material. Private slots are kept as reserved entries so
 | -138 | PPCGetAttrs | a0 | CPU, CPUCOUNT, CPUCLOCK, CPUREV, CPUPLL (see below) |
 | -144 | PPCFindTaskObject | a0 | not implemented (reports its offset on the serial port, returns 0) |
 | -150 | PPCRunKernelObjectFPU | a0,a1 | not implemented (reports its offset on the serial port, returns 0) |
-| -156 | PPCReadLong | a0 | not implemented (reports its offset on the serial port, returns 0) |
-| -162 | PPCWriteLong | a0,d0 | not implemented (reports its offset on the serial port, returns 0) |
+| -156 | PPCReadLong | a0 | reads a long word |
+| -162 | PPCWriteLong | a0,d0 | writes a long word |
 | -168 | (reserved) |  | returns 0 |
 | -174 | (reserved) |  | returns 0 |
 | -180 | PPCStartTask | a0/a1 | not implemented (reports its offset on the serial port, returns 0) |
 | -186 | PPCStopTask | a0/a1 | not implemented (reports its offset on the serial port, returns 0) |
 | -192 | PPCSetTaskAttrs | a0/a1 | not implemented (reports its offset on the serial port, returns 0) |
 | -198 | PPCGetObjectAttrs | a0/a1/a2 | not implemented (reports its offset on the serial port, returns 0) |
-| -204 | PPCWriteLongFlush | a0,d0 | not implemented (reports its offset on the serial port, returns 0) |
-| -210 | PPCReadWord | a0 | not implemented (reports its offset on the serial port, returns 0) |
-| -216 | PPCWriteWord | a0,d0 | not implemented (reports its offset on the serial port, returns 0) |
-| -222 | PPCReadByte | a0 | not implemented (reports its offset on the serial port, returns 0) |
-| -228 | PPCWriteByte | a0,d0 | not implemented (reports its offset on the serial port, returns 0) |
-| -234 | PPCCreatePool | d0/d1/d2 | not implemented (reports its offset on the serial port, returns 0) |
-| -240 | PPCDeletePool | a0 | not implemented (reports its offset on the serial port, returns 0) |
-| -246 | PPCAllocPooled | a0,d0 | not implemented (reports its offset on the serial port, returns 0) |
-| -252 | PPCFreePooled | a0/a1,d0 | not implemented (reports its offset on the serial port, returns 0) |
-| -258 | PPCAllocVecPooled | a0,d0 | not implemented (reports its offset on the serial port, returns 0) |
-| -264 | PPCFreeVecPooled | a0/a1 | not implemented (reports its offset on the serial port, returns 0) |
+| -204 | PPCWriteLongFlush | a0,d0 | writes a long word (nothing more to flush here) |
+| -210 | PPCReadWord | a0 | reads a word |
+| -216 | PPCWriteWord | a0,d0 | writes a word |
+| -222 | PPCReadByte | a0 | reads a byte |
+| -228 | PPCWriteByte | a0,d0 | writes a byte |
+| -234 | PPCCreatePool | d0/d1/d2 | creates a pool (68k side: a list of blocks from the kernel's memory, 32-byte aligned) |
+| -240 | PPCDeletePool | a0 | deletes a pool with everything left in it |
+| -246 | PPCAllocPooled | a0,d0 | allocates from a pool |
+| -252 | PPCFreePooled | a0/a1,d0 | frees pool memory |
+| -258 | PPCAllocVecPooled | a0,d0 | as PPCAllocPooled |
+| -264 | PPCFreeVecPooled | a0/a1 | as PPCFreePooled |
 | -270 | PPCCreatePort | a0 | creates a port (tags NAME, ERROR); a name must be unused |
 | -276 | PPCDeletePort | a0 | deletes a port; FALSE while it is obtained |
 | -282 | PPCObtainPort | a0 | finds a named port and counts the use (tags NAME, ERROR) |
@@ -65,7 +65,7 @@ Phase5 PowerUp developer material. Private slots are kept as reserved entries so
 | -372 | PPCDeletePortList | a0 | deletes a port list |
 | -378 | PPCAddPortList | a0/a1 | adds a port to a port list (at most 32) |
 | -384 | PPCRemPortList | a0/a1 | takes a port out of a port list |
-| -390 | PPCWaitPortList | a0 | waits for the list: the first port with a message, or NULL when a signal of the further mask came |
+| -390 | PPCWaitPortList | a0 (or a1: the published pragma and fd files disagree, both are taken) | waits for the list: the first port with a message, or NULL when a signal of the further mask came |
 | -396 | PPCGetPortListAttr | a0,d0 | PPCPORTLISTTAG_EXTENDEDSIGNALS or RECEIVEDSIGNALS (what the last wait returned) |
 | -402 | PPCSetPortListAttr | a0,d0,d1 | sets PPCPORTLISTTAG_EXTENDEDSIGNALS |
 | -408 | PPCLoadObjectTagList | a0 | by file name, or from memory with address and length; other tags are refused |
@@ -170,4 +170,6 @@ Carried inside the library as a relocatable ELF object (`src/glue_ppc.c`) and lo
 | PPCAdd64 ... PPCDivRem64 and the `...64p` forms | 64-bit arithmetic; the `p` forms take pointers and put the result at the first |
 | __adddi3, __subdi3, __negdi2, __muldi3, __divdi3, __moddi3, __udivdi3, __umoddi3, __qdivrem, __ashldi3, __ashrdi3, __lshldi3, __lshrdi3, __anddi3, __iordi3, __xordi3, __cmpdi2, __ucmpdi2, __fixdfdi, __fixsfdi, __fixunsdfdi, __fixunssfdi, __floatdidf, __floatdisf, __floatunsdidf (+ __floatundidf, __floatundisf) | what a compiler calls for 64-bit arithmetic; written here, not taken from a compiler library |
 | PPCCreateTimerObject, PPCDeleteTimerObject, PPCSetTimerObject, PPCGetTimerObject | the measuring kind (PPCTIMERTAG_CPU): a tick is a microsecond of the kernel's clock. The notifying 50 Hz kind is not there (creation fails) |
-| __lmulq, PPCAllocVecPooled, PPCFreeVecPooled, PPCCacheInvalid, PPCOpenLibrary, PPCCloseLibrary, PPCGetLibSymbol, PPCCreateTask, PPCGetObjectAttrs, PPCLoadObjectTagList, PPCRawDoFmt | not there; loading an object that uses one fails and names every missing symbol on the serial port ("missing: PPCOpenLibrary") |
+| PPCAllocVecPooled, PPCFreeVecPooled | pool memory that remembers its size |
+| PPCCacheInvalid | the kernel's SetCache: data and instruction cache invalidate (not tried beyond being called) |
+| __lmulq, PPCOpenLibrary, PPCCloseLibrary, PPCGetLibSymbol, PPCCreateTask, PPCGetObjectAttrs, PPCLoadObjectTagList, PPCRawDoFmt | not there; loading an object that uses one fails and names every missing symbol on the serial port ("missing: PPCOpenLibrary") |
