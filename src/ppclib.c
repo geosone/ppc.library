@@ -5,7 +5,7 @@
  * kernel, which it reaches through ppccore.library only. State (see doc/functions.md): PPCGetAttrs,
  * loading, running and unloading ELF objects, the four memory functions. Every other function reports
  * itself on the serial port and returns 0. The PowerPC side is src/glue_ppc.c, loaded on first use.
- * Version: 46.41 - software that tells this library from the Phase5 one goes by "46, revision 41 or more".
+ * Version: 46.42 - software that tells this library from the Phase5 one goes by "46, revision 41 or more".
  */
 #include <exec/types.h>
 #include <exec/execbase.h>
@@ -33,9 +33,9 @@ int ppclib_not_a_program(void)
 #include "glue_elf.h"                       /* generated: src/glue_ppc.c as a relocatable ELF object */
 
 #define LIB_VERSION  46
-#define LIB_REVISION 41
+#define LIB_REVISION 42
 static const char lib_name[] = "ppc.library";
-static const char lib_id[] = "ppc.library 46.41 (28.12.2026) SpeedUP PPC 1200 project\r\n";
+static const char lib_id[] = "ppc.library 46.42 (29.12.2026) SpeedUP PPC 1200 project\r\n";
 
 /* PPCGetAttrs tags and processor numbers of the PowerUP interface (ppclib/ppc.h of the developer kit) */
 #define PPCINFOTAG_CPU       0x8001F001UL
@@ -190,6 +190,9 @@ struct PPCLibBase {
         const char *name;
         ULONG addr;
     } syms[GLUE_SYMBOLS];                   /* what the PowerPC side offers to loaded programs */
+    struct ElfPatch *patch;                 /* dos.library's LoadSeg functions go through this while we are there */
+    ULONG elfsegs;                          /* segment lists handed out for ELF programs, not yet unloaded */
+    ULONG in_patch;                         /* callers inside our LoadSeg code right now */
 };
 
 static struct PPCLibBase *the_base;         /* for the function the PowerPC side calls back */
@@ -198,11 +201,14 @@ static struct PPCLibBase *the_base;         /* for the function the PowerPC side
 ULONG lib_call(APTR base, LONG offset, ULONG d0, ULONG d1, ULONG a0, ULONG a1);
 void raw_putc(struct ExecBase *sysbase, ULONG ch);
 ULONG call_hook(APTR hook, APTR object, APTR message);      /* h_Entry with a0 hook, a2 object, a1 message */
+ULONG call_dos(APTR function, ULONG d1, ULONG d2, APTR dosbase);    /* a dos.library function by address */
 extern const UBYTE unimpl_stubs[];
 __asm(".text\n.even\n_lib_call:\n\tmovem.l d2/a6,-(sp)\n\tmove.l 12(sp),a6\n\tmove.l 16(sp),d2\n\tmove.l 20(sp),d0\n"
       "\tmove.l 24(sp),d1\n\tmove.l 28(sp),a0\n\tmove.l 32(sp),a1\n\tjsr 0(a6,d2.l)\n\tmovem.l (sp)+,d2/a6\n\trts\n"
       "_call_hook:\n\tmovem.l a2/a6,-(sp)\n\tmove.l 12(sp),a0\n\tmove.l 16(sp),a2\n\tmove.l 20(sp),a1\n\tmove.l 8(a0),a6\n"
       "\tjsr (a6)\n\tmovem.l (sp)+,a2/a6\n\trts\n"
+      "_call_dos:\n\tmovem.l d2/a6,-(sp)\n\tmove.l 12(sp),a0\n\tmove.l 16(sp),d1\n\tmove.l 20(sp),d2\n\tmove.l 24(sp),a6\n"
+      "\tjsr (a0)\n\tmovem.l (sp)+,d2/a6\n\trts\n"
       "_raw_putc:\n\tmove.l a6,-(sp)\n\tmove.l 8(sp),a6\n\tmove.l 12(sp),d0\n\tjsr -516(a6)\n\tmove.l (sp)+,a6\n\trts\n"
       /* one small entry for every function that is not there yet: its number, then the common report */
       "\t.set slot,0\n_unimpl_stubs:\n\t.rept 72\n\tmoveq #slot,d0\n\tbra.w unimpl_common\n\t.set slot,slot+1\n\t.endr\n"
@@ -244,6 +250,8 @@ static struct Library *L_Open(REG(a6, struct PPCLibBase *base))
     return &base->lib;
 }
 
+static void elf_patch_remove(struct PPCLibBase *base);
+
 static BPTR L_Expunge(REG(a6, struct PPCLibBase *base))
 {
     struct ExecBase *SysBase = base->sysbase;
@@ -264,10 +272,11 @@ static BPTR L_Expunge(REG(a6, struct PPCLibBase *base))
             lib_call(base->kernel, K_FREEVEC32, 0, 0, 0, (ULONG)old->block);
         FreeMem(old, sizeof(*old));
     }
-    if (base->objects || base->handlers || base->tasks.mlh_Head->mln_Succ) {    /* our code is in use */
-        base->lib.lib_Flags |= LIBF_DELEXP;
+    if (base->objects || base->handlers || base->tasks.mlh_Head->mln_Succ || base->elfsegs || base->in_patch) {
+        base->lib.lib_Flags |= LIBF_DELEXP;     /* our code is in use */
         return 0;
     }
+    elf_patch_remove(base);
     /* this front end goes; the kernel (ppccore.library) and the other front end stay */
     if (base->glue)
         lib_call(base->kernel, K_FREEVEC32, 0, 0, 0, (ULONG)base->glue);
@@ -1454,6 +1463,288 @@ static ULONG P_GetAttrs(REG(a0, struct TagItem *tags), REG(a6, struct PPCLibBase
     return 0;
 }
 
+/* ---- ELF programs started like any other program (Shell) ----
+ *
+ * While the library is there, dos.library's LoadSeg, NewLoadSeg and UnLoadSeg go through it: a file the
+ * system cannot load and that is a PowerPC ELF object is loaded with PPCLoadObject and handed back as a
+ * segment list of one small 68k hunk. Run by the Shell, that hunk starts the object as a task the way the
+ * published ELFLoadSeg of the PowerUP developer kit describes: the first function is called with the
+ * argument string ("program name" and the command line) and 0, the task gets a start-up message with the
+ * creator's port and standard handles, and its result is the command's return code.
+ * The three functions are patched through a block of jumps that is not part of the library: when the
+ * library goes while somebody else has patched on top of it, the jumps stay and lead to the old functions.
+ * Not there yet: the start from Workbench. */
+#define SEG_MAGIC      0x53555045UL         /* 'SUPE' */
+#define LVO_LOADSEG    (-150)
+#define LVO_UNLOADSEG  (-156)
+#define LVO_NEWLOADSEG (-768)
+#define ELF_MSGID_EXIT 0x44584954UL         /* id of the start-up message, as the developer kit's ELFLoadSeg sets it */
+
+struct ElfJump {
+    UWORD jmp;                              /* 0x4EF9: jmp to */
+    UWORD target[2];                        /* our function, or the old one once we are gone */
+};
+
+struct ElfPatch {
+    struct ElfJump jump[3];                 /* LoadSeg, NewLoadSeg, UnLoadSeg */
+    APTR old[3];
+};
+
+struct ElfSeg {                             /* looks like a loaded hunk to the Shell */
+    ULONG size;
+    BPTR next;
+    UWORD code[6];                          /* movea.l #this,a1 ; jmp elf_start */
+    ULONG magic;
+    struct PPCLibBase *base;
+    struct PPCObject *object;
+};
+
+struct ElfStartup {                         /* data of the start-up message (developer kit: struct StartupData) */
+    APTR port;
+    BPTR in, out, err;
+    LONG result;
+    ULONG flags;                            /* 1: started through LoadSeg */
+};
+
+static const WORD elf_lvo[3] = { LVO_LOADSEG, LVO_NEWLOADSEG, LVO_UNLOADSEG };
+
+static void put_long(UWORD *at, ULONG value)
+{
+    at[0] = (UWORD)(value >> 16);
+    at[1] = (UWORD)value;
+}
+
+static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, struct TagItem *tags);
+
+/* what the hunk jumps to: a0 command line, d0 its length, a1 the segment */
+static LONG elf_start(REG(a0, const char *line), REG(d0, LONG length), REG(a1, struct ElfSeg *seg))
+{
+    struct PPCLibBase *base = seg->base;
+    struct ExecBase *SysBase = base->sysbase;
+    struct Library *DOSBase = base->dosbase;
+    struct Process *proc = (struct Process *)FindTask(0);
+    struct CommandLineInterface *cli = (struct CommandLineInterface *)BADDR(proc->pr_CLI);
+    struct ElfStartup *data = 0;
+    struct PPCPortObj *port = 0;
+    struct PPCMsgObj *msg = 0;
+    struct TagItem tags[12];
+    const UBYTE *name;
+    char *argument;
+    LONG result = RETURN_FAIL, n = 0, i;
+    ULONG stack;
+
+    if (!cli || !line)                      /* from Workbench: not there yet */
+        return RETURN_FAIL;
+    name = (const UBYTE *)BADDR(cli->cli_CommandName);
+    while (length > 0 && (line[length - 1] == '\n' || line[length - 1] == 0))
+        length--;
+    argument = P_AllocVec(name[0] + length + 8, MEMF_PUBLIC | MEMF_CLEAR, base);
+    if (argument) {
+        argument[n++] = '"';
+        for (i = 0; i < name[0]; i++)
+            argument[n++] = name[1 + i];
+        argument[n++] = '"';
+        argument[n++] = ' ';
+        for (i = 0; i < length; i++)
+            argument[n++] = line[i];
+        argument[n] = 0;
+        port = P_CreatePort(0, base);
+        if (port)
+            msg = P_CreateMessage(port, sizeof(*data), base);
+        if (msg)
+            data = P_AllocVec(sizeof(*data), MEMF_PUBLIC | MEMF_CLEAR, base);
+    }
+    if (data) {
+        data->port = port;
+        data->in = Input();
+        data->out = Output();
+        data->err = proc->pr_CES;
+        data->flags = 1;
+        stack = cli->cli_DefaultStack * 4;
+        if (stack < 0x10000)
+            stack = 0x10000;
+        n = 0;
+        tags[n].ti_Tag = PPCTASKTAG_WAITFINISH;         tags[n++].ti_Data = 1;
+        tags[n].ti_Tag = PPCTASKTAG_INPUTHANDLE;        tags[n++].ti_Data = (ULONG)data->in;
+        tags[n].ti_Tag = PPCTASKTAG_OUTPUTHANDLE;       tags[n++].ti_Data = (ULONG)data->out;
+        tags[n].ti_Tag = PPCTASKTAG_ARG1;               tags[n++].ti_Data = (ULONG)argument;
+        tags[n].ti_Tag = PPCTASKTAG_STACKSIZE;          tags[n++].ti_Data = stack;
+        tags[n].ti_Tag = PPCTASKTAG_STARTUP_MSG;        tags[n++].ti_Data = (ULONG)msg;
+        tags[n].ti_Tag = PPCTASKTAG_STARTUP_MSGDATA;    tags[n++].ti_Data = (ULONG)data;
+        tags[n].ti_Tag = PPCTASKTAG_STARTUP_MSGLENGTH;  tags[n++].ti_Data = sizeof(*data);
+        tags[n].ti_Tag = PPCTASKTAG_STARTUP_MSGID;      tags[n++].ti_Data = ELF_MSGID_EXIT;
+        tags[n].ti_Tag = TAG_END;
+        result = (LONG)task_create(base, seg->object, tags);
+        while (P_GetMessage(port, base))    /* the start-up message, replied when the task ended */
+            ;
+    }
+    if (data)
+        P_FreeVec(data, base);
+    if (msg)
+        P_DeleteMessage(msg, base);
+    if (port)
+        P_DeletePort(port, base);
+    if (argument)
+        P_FreeVec(argument, base);
+    return result;
+}
+
+/* the file is tried as an ELF object after the system could not load it */
+static BPTR elf_segment(struct PPCLibBase *base, STRPTR name)
+{
+    struct ExecBase *SysBase = base->sysbase;
+    struct Library *DOSBase = base->dosbase;
+    LONG error = IoErr();
+    struct PPCObject *object;
+    struct ElfSeg *seg;
+    ULONG magic = 0;
+    BPTR fh;
+
+    fh = name ? Open(name, MODE_OLDFILE) : 0;
+    if (fh) {
+        if (Read(fh, &magic, 4) != 4)
+            magic = 0;
+        Close(fh);
+    }
+    if (magic != 0x7F454C46UL) {            /* not ours: the caller sees the system's own error */
+        SetIoErr(error);
+        return 0;
+    }
+    object = P_LoadObject((const char *)name, base);
+    seg = object ? AllocMem(sizeof(*seg), MEMF_PUBLIC | MEMF_CLEAR) : 0;
+    if (!seg) {
+        if (object)
+            P_UnLoadObject(object, base);
+        SetIoErr(object ? ERROR_NO_FREE_STORE : ERROR_OBJECT_WRONG_TYPE);
+        return 0;
+    }
+    seg->size = sizeof(*seg);
+    seg->code[0] = 0x227C;                  /* movea.l #seg,a1 */
+    put_long(&seg->code[1], (ULONG)seg);
+    seg->code[3] = 0x4EF9;                  /* jmp elf_start */
+    put_long(&seg->code[4], (ULONG)elf_start);
+    seg->magic = SEG_MAGIC;
+    seg->base = base;
+    seg->object = object;
+    CacheClearU();
+    Forbid();
+    base->elfsegs++;
+    Permit();
+    SetIoErr(0);
+    return MKBADDR(&seg->next);
+}
+
+static BPTR elf_LoadSeg(REG(d1, STRPTR name), REG(a6, struct Library *DOSBase))
+{
+    struct PPCLibBase *base = the_base;
+    struct ExecBase *SysBase = base->sysbase;
+    BPTR seg;
+
+    Forbid();
+    base->in_patch++;
+    Permit();
+    seg = (BPTR)call_dos(base->patch->old[0], (ULONG)name, 0, DOSBase);
+    if (!seg)
+        seg = elf_segment(base, name);
+    Forbid();
+    base->in_patch--;
+    Permit();
+    return seg;
+}
+
+static BPTR elf_NewLoadSeg(REG(d1, STRPTR name), REG(d2, struct TagItem *tags), REG(a6, struct Library *DOSBase))
+{
+    struct PPCLibBase *base = the_base;
+    struct ExecBase *SysBase = base->sysbase;
+    BPTR seg;
+
+    Forbid();
+    base->in_patch++;
+    Permit();
+    seg = (BPTR)call_dos(base->patch->old[1], (ULONG)name, (ULONG)tags, DOSBase);
+    if (!seg && !tags)
+        seg = elf_segment(base, name);
+    Forbid();
+    base->in_patch--;
+    Permit();
+    return seg;
+}
+
+static LONG elf_UnLoadSeg(REG(d1, BPTR list), REG(a6, struct Library *DOSBase))
+{
+    struct PPCLibBase *base = the_base;
+    struct ExecBase *SysBase = base->sysbase;
+    struct ElfSeg *seg = list ? (struct ElfSeg *)((UBYTE *)BADDR(list) - offsetof(struct ElfSeg, next)) : 0;
+    LONG result;
+
+    Forbid();
+    base->in_patch++;
+    Permit();
+    if (seg && seg->size == sizeof(*seg) && seg->code[0] == 0x227C && seg->magic == SEG_MAGIC && seg->base == base) {
+        seg->magic = 0;
+        P_UnLoadObject(seg->object, base);
+        FreeMem(seg, sizeof(*seg));
+        Forbid();
+        base->elfsegs--;
+        Permit();
+        result = DOSTRUE;
+    } else
+        result = (LONG)call_dos(base->patch->old[2], (ULONG)list, 0, DOSBase);
+    Forbid();
+    base->in_patch--;
+    Permit();
+    return result;
+}
+
+static void elf_patch_install(struct PPCLibBase *base)
+{
+    static const APTR ours[3] = { (APTR)elf_LoadSeg, (APTR)elf_NewLoadSeg, (APTR)elf_UnLoadSeg };
+    struct ExecBase *SysBase = base->sysbase;
+    struct ElfPatch *patch;
+    int i;
+
+    if (!base->dosbase)
+        base->dosbase = OpenLibrary((STRPTR)"dos.library", 37);
+    patch = base->dosbase ? AllocMem(sizeof(*patch), MEMF_PUBLIC | MEMF_CLEAR) : 0;
+    if (!patch)
+        return;
+    for (i = 0; i < 3; i++) {
+        patch->jump[i].jmp = 0x4EF9;
+        put_long(patch->jump[i].target, (ULONG)ours[i]);
+    }
+    CacheClearU();
+    Forbid();
+    base->patch = patch;
+    for (i = 0; i < 3; i++)
+        patch->old[i] = SetFunction(base->dosbase, elf_lvo[i], (ULONG (*)())&patch->jump[i]);
+    Permit();
+}
+
+/* called with nobody inside our code and no segment list of ours left */
+static void elf_patch_remove(struct PPCLibBase *base)
+{
+    struct ExecBase *SysBase = base->sysbase;
+    struct ElfPatch *patch = base->patch;
+    int i, left = 0;
+
+    if (!patch)
+        return;
+    Forbid();
+    for (i = 0; i < 3; i++) {
+        if (*(APTR *)((UBYTE *)base->dosbase + elf_lvo[i] + 2) == (APTR)&patch->jump[i])
+            SetFunction(base->dosbase, elf_lvo[i], (ULONG (*)())patch->old[i]);
+        else {                              /* somebody patched after us: the jump stays and leads on */
+            put_long(patch->jump[i].target, (ULONG)patch->old[i]);
+            left++;
+        }
+    }
+    CacheClearU();
+    Permit();
+    if (!left)
+        FreeMem(patch, sizeof(*patch));
+    base->patch = 0;
+}
+
 static struct Library *L_Init(REG(d0, struct PPCLibBase *base), REG(a0, BPTR segments), REG(a6, struct ExecBase *SysBase))
 {
     base->segments = segments;
@@ -1477,9 +1768,13 @@ static struct Library *L_Init(REG(d0, struct PPCLibBase *base), REG(a0, BPTR seg
     base->ports.mlh_Tail = 0;
     base->ports.mlh_TailPred = (struct MinNode *)&base->ports.mlh_Head;
     base->nsyms = 0;
+    base->patch = 0;
+    base->elfsegs = 0;
+    base->in_patch = 0;
     base->core = OpenLibrary((STRPTR)PPCCORE_NAME, 1);
     if (base->core) {
         the_base = base;
+        elf_patch_install(base);
         return &base->lib;
     }
     FreeMem((UBYTE *)base - base->lib.lib_NegSize, base->lib.lib_NegSize + base->lib.lib_PosSize);

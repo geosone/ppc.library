@@ -5,7 +5,7 @@ SpeedUP PPC 1200 accelerator project. It stands beside the WarpOS-compatible `po
 (for this project: https://github.com/geosone/powerpc.library): both libraries are front ends of one
 shared PowerPC kernel, neither calls the other, so PowerUp and WarpOS programs can run side by side.
 
-## State (2026-12-28): objects load and run; tasks, ports, messages, signals, semaphores, port lists work
+## State (2026-12-29): objects load and run; tasks, ports, messages, signals, semaphores, port lists work
 
 Tried in an emulator only (FS-UAE with a model of the card); nothing has run on hardware.
 
@@ -56,10 +56,30 @@ Tried in an emulator only (FS-UAE with a model of the card); nothing has run on 
   handles are NIL:), and our library now does the same. The check that fails there is the return value of
   PPCprintf, which ours gives as the character count: still open.
 - Open: stopping, starting and removing a running task, exception hooks, notifying timers, shared ELF libraries (`PPCOpenLibrary`), tags of loaded objects (`PPCGetObjectAttrs`), the other
-  imported names, asynchronous 68k calls, cache modes of `struct Caos`, the string argument of programs
-  started from the shell (ELF LoadSeg patch). What `PPCRunObject` hands to the program besides the argument
+  imported names, asynchronous 68k calls, cache modes of `struct Caos`, the start of ELF programs from
+  Workbench. What `PPCRunObject` hands to the program besides the argument
   in r3 is not documented; the examples do not depend on it. The processor number for a 750 (8) is not in
   the kit's list. A program that crashes on the PowerPC leaves its 68k side waiting.
+
+## ELF programs start like any other program (46.42)
+
+While the library is in memory, a PowerPC ELF program can be typed in the Shell like a 68k command; no
+loader program is needed. dos.library's `LoadSeg`, `NewLoadSeg` and `UnLoadSeg` go through the library: a
+file the system cannot load and that starts with the ELF mark is loaded with `PPCLoadObject` and handed
+back as a segment list of one small 68k hunk, which starts the object as a task when the Shell runs it. The
+program's first function gets the argument string (the program name in quotes, a blank, the command line)
+and 0, a start-up message with the creator's port and the standard handles, and its result becomes the
+command's return code - the interface the developer kit's `ELFLoadSeg` describes.
+
+- The library has to be open once for this (a line in the start-up sequence that opens it; the release
+  installer will add one). Nothing else is to be set; WarpOS programs keep working beside it.
+- When the library is removed the patch goes with it. If somebody else patched the same functions later,
+  a block of three jumps (36 bytes) stays and leads to the old functions.
+- The library is not removed while a segment list it handed out is still loaded.
+- [tested: emulator, installed AmigaOS 3.9] `hello_world.elf` and `timerobj.elf` of the another ppc.library emulation
+  package start from the Shell, with and without arguments, before and after WarpOS tools in the same
+  boot. The developer kit's own `ElfLoadSeg` program also works on top of this library.
+- Not there yet: the start from Workbench (returns 20), the break signal (Ctrl-C) handed to the task.
 
 ## Build
 
