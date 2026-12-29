@@ -437,8 +437,12 @@ __asm__(".text\n.align 2\n.globl ppc_task_run\nppc_task_run:\n"
         "\tlfd 26,224(3)\n\tlfd 27,232(3)\n\tlfd 28,240(3)\n\tlfd 29,248(3)\n\tlfd 30,256(3)\n\tlfd 31,264(3)\n"
         "\tmr 11,3\n\tmr 3,4\n\tlmw 13,48(11)\n\tblr\n");
 
+#define K_CHANGESTACK    (-556)
+
 ULONG PPCTaskEntry(ULONG *block)
 {
+    if (block[68])                          /* more stack than the kernel gave was asked for (PPCTASKTAG_STACKSIZE) */
+        KERNEL(K_CHANGESTACK, int (*)(void *, ULONG))(PPCKernelBase, block[68]);
     return ppc_task_run(block);
 }
 

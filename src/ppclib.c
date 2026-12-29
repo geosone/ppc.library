@@ -5,7 +5,7 @@
  * kernel, which it reaches through ppccore.library only. State (see doc/functions.md): PPCGetAttrs,
  * loading, running and unloading ELF objects, the four memory functions. Every other function reports
  * itself on the serial port and returns 0. The PowerPC side is src/glue_ppc.c, loaded on first use.
- * Version: 46.43 - software that tells this library from the Phase5 one goes by "46, revision 41 or more".
+ * Version: 46.44 - software that tells this library from the Phase5 one goes by "46, revision 41 or more".
  */
 #include <exec/types.h>
 #include <exec/execbase.h>
@@ -34,9 +34,9 @@ int ppclib_not_a_program(void)
 #include "glue_elf.h"                       /* generated: src/glue_ppc.c as a relocatable ELF object */
 
 #define LIB_VERSION  46
-#define LIB_REVISION 43
+#define LIB_REVISION 44
 static const char lib_name[] = "ppc.library";
-static const char lib_id[] = "ppc.library 46.43 (29.12.2026) SpeedUP PPC 1200 project\r\n";
+static const char lib_id[] = "ppc.library 46.44 (29.12.2026) SpeedUP PPC 1200 project\r\n";
 
 /* PPCGetAttrs tags and processor numbers of the PowerUP interface (ppclib/ppc.h of the developer kit) */
 #define PPCINFOTAG_CPU       0x8001F001UL
@@ -62,7 +62,8 @@ static const char lib_id[] = "ppc.library 46.43 (29.12.2026) SpeedUP PPC 1200 pr
 #define PORT_MAGIC   0x50555050UL           /* 'PUPP' */
 #define PLIST_MAGIC  0x5055504CUL           /* 'PUPL' */
 #define PLIST_PORTS  32
-#define TASK_BLOCK   288                    /* entry, eight arguments, saved registers for PPCFinishTask */
+#define TASK_BLOCK   288                    /* entry, eight arguments, saved registers for PPCFinishTask, stack size */
+#define TASK_STACK   68                     /* index of the stack size asked for (bytes; 0: the kernel's) */
 #define PPCTASKTAG_EXTUSERDATA    0x8002001BUL
 #define PPCPORTLISTTAG_EXTENDEDSIGNALS 0x80026000UL
 #define PPCPORTLISTTAG_RECEIVEDSIGNALS 0x80026001UL
@@ -160,6 +161,7 @@ struct PPCTask {                            /* what PPCCreateTask returns */
     struct PPCMsgObj *startup;
     ULONG result;
     ULONG extuser;
+    ULONG stack;                            /* PowerPC stack the kernel gives by the 68k stack size */
     UBYTE want_port, done, waiting;
     BYTE pri;
     char name[15 + 64];                     /* "PPC:MsgHandler " and the task's name */
@@ -1068,6 +1070,7 @@ static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, stru
         case PPCTASKTAG_ERROR:        error = (ULONG *)t->ti_Data; break;
         case PPCTASKTAG_PRIORITY:     pri = (LONG)t->ti_Data; break;
         case PPCTASKTAG_WAITFINISH:   wait = t->ti_Data; break;
+        case PPCTASKTAG_STACKSIZE:    if (task && task->block) task->block[TASK_STACK] = (t->ti_Data + 127) & ~127UL; break;
         case PPCTASKTAG_BREAKSIGNAL:  breaks = t->ti_Data ? BREAK_SIGNALS : 0; break;
         case NP_StackSize:            if (t->ti_Data > stack) stack = t->ti_Data; break;
         case PPCTASKTAG_MSGPORT:      if (task) task->want_port = t->ti_Data != 0; break;
@@ -1114,6 +1117,10 @@ static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, stru
     np_add(np, &n, NP_Name, (ULONG)task->name);
     np_add(np, &n, NP_Priority, (ULONG)pri);
     np_add(np, &n, NP_StackSize, stack);
+    /* the kernel sizes the PowerPC stack by the 68k one, 512 KiB at least: more is asked for on the PowerPC side */
+    task->stack = (stack | 0x80000) & ~127UL;
+    if (task->block[TASK_STACK] <= task->stack)
+        task->block[TASK_STACK] = 0;
     scan = tags;                            /* further process tags of the caller, each once; the code stays ours */
     while ((t = next_tag(&scan)))
         if (t->ti_Tag > NP_Dummy && t->ti_Tag <= NP_Dummy + 64 && t->ti_Tag != NP_Seglist &&
@@ -1211,7 +1218,8 @@ static ULONG task_attr(struct PPCLibBase *base, struct PPCTask *task, struct Tag
         switch (t->ti_Tag) {
         case PPCTASKINFOTAG_NAME: case PPCTASKTAG_NAME:               return (ULONG)(task->name + 15);
         case PPCTASKTAG_EXTUSERDATA:                                  return task->extuser;
-        case PPCTASKTAG_STACKSIZE: case PPCTASKINFOTAG_STACKSIZE:     return 0x80000;     /* what the kernel gives every task */
+        case PPCTASKTAG_STACKSIZE: case PPCTASKINFOTAG_STACKSIZE:     /* the kernel gives every task 512 KiB at least */
+            return task->block[TASK_STACK] ? task->block[TASK_STACK] : task->stack;
         case PPCTASKINFOTAG_PRIORITY:                                 return (ULONG)(LONG)task->pri;
         case PPCTASKINFOTAG_STATE:                                    return task->done ? TS_REMOVED : task->waiting ? TS_WAIT : TS_READY;
         case PPCTASKINFOTAG_ELFOBJECT: case PPCTASKTAG_ELFOBJECT:     return (ULONG)task->object;

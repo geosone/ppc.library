@@ -9,7 +9,7 @@ shared PowerPC kernel, neither calls the other, so PowerUp and WarpOS programs c
 
 Tried in an emulator only (FS-UAE with a model of the card); nothing has run on hardware.
 
-- The library opens as version 46.43 and has the full V46 function table (`doc/functions.md`).
+- The library opens as version 46.44 and has the full V46 function table (`doc/functions.md`).
 - `PPCGetAttrs` answers for CPU, CPUCOUNT, CPUCLOCK, CPUREV and CPUPLL (tool `PPCInfos` of the developer kit).
 - `PPCLoadObject`, `PPCLoadObjectTagList` (name, or address and length), `PPCRunObject`, `PPCUnLoadObject` and
   the four memory functions work. The loader (`src/elfload.c`) takes relocatable PowerPC ELF objects:
@@ -61,7 +61,7 @@ Tried in an emulator only (FS-UAE with a model of the card); nothing has run on 
   in r3 is not documented; the examples do not depend on it. The processor number for a 750 (8) is not in
   the kit's list. A program that crashes on the PowerPC leaves its 68k side waiting.
 
-## ELF programs start like any other program (46.42, 46.43)
+## ELF programs start like any other program (46.42 to 46.44)
 
 While the library is in memory, a PowerPC ELF program can be typed in the Shell like a 68k command; no
 loader program is needed. dos.library's `LoadSeg`, `NewLoadSeg` and `UnLoadSeg` go through the library: a
@@ -111,9 +111,14 @@ answered when the task is gone.
   and the message, finds its file by the bare name, and the message comes back; twice in a row.
 - The Shell's input handle is shared with the started program. The kit's program puts the handle's
   buffer fields back afterwards, and so does this library; in the test above they were unchanged anyway.
+- Stack (46.44): the kernel gives a task a PowerPC stack as large as the 68k stack of its process,
+  512 KiB at least. `PPCTASKTAG_STACKSIZE` above that is honoured by enlarging the stack on the PowerPC
+  side before the program starts, and `PPCGetTaskAttrs` reports the real size. [tested: emulator] The
+  WarpOS tool `showtasks` shows 540672 bytes for a program started from a Shell with the default stack,
+  924288 after `Stack 400000`, and 3000064 for a task created with a stack size of 3000000. The kernel has
+  no guard below the stack; a program that uses more than it has overwrites what lies below.
 - Not there yet: a start from the real Workbench screen (icon, tool types) is untested - only the
-  mechanism is; `PPCGetObjectAttrs`; the stack size of the PowerPC side, which every task gets from the
-  kernel as a fixed 512 KiB whatever is asked for.
+  mechanism is; `PPCGetObjectAttrs`.
 
 ## Build
 
