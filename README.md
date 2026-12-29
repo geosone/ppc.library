@@ -117,6 +117,9 @@ answered when the task is gone.
   WarpOS tool `showtasks` shows 540672 bytes for a program started from a Shell with the default stack,
   924288 after `Stack 400000`, and 3000064 for a task created with a stack size of 3000000. The kernel has
   no guard below the stack; a program that uses more than it has overwrites what lies below.
+  If the kernel cannot enlarge the stack (no memory), the task starts on the smaller one and the
+  reported size is still the one asked for [known gap]. Only the size was measured, not a program
+  using the enlarged stack to its end.
 - Not there yet: a start from the real Workbench screen (icon, tool types) is untested - only the
   mechanism is; `PPCGetObjectAttrs`.
 
