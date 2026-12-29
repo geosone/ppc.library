@@ -5,7 +5,7 @@
  * kernel, which it reaches through ppccore.library only. State (see doc/functions.md): PPCGetAttrs,
  * loading, running and unloading ELF objects, the four memory functions. Every other function reports
  * itself on the serial port and returns 0. The PowerPC side is src/glue_ppc.c, loaded on first use.
- * Version: 46.42 - software that tells this library from the Phase5 one goes by "46, revision 41 or more".
+ * Version: 46.43 - software that tells this library from the Phase5 one goes by "46, revision 41 or more".
  */
 #include <exec/types.h>
 #include <exec/execbase.h>
@@ -17,6 +17,7 @@
 #include <dos/dos.h>
 #include <dos/dosextens.h>
 #include <dos/dostags.h>
+#include <workbench/startup.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <ppccore/ppccore.h>
@@ -33,9 +34,9 @@ int ppclib_not_a_program(void)
 #include "glue_elf.h"                       /* generated: src/glue_ppc.c as a relocatable ELF object */
 
 #define LIB_VERSION  46
-#define LIB_REVISION 42
+#define LIB_REVISION 43
 static const char lib_name[] = "ppc.library";
-static const char lib_id[] = "ppc.library 46.42 (29.12.2026) SpeedUP PPC 1200 project\r\n";
+static const char lib_id[] = "ppc.library 46.43 (29.12.2026) SpeedUP PPC 1200 project\r\n";
 
 /* PPCGetAttrs tags and processor numbers of the PowerUP interface (ppclib/ppc.h of the developer kit) */
 #define PPCINFOTAG_CPU       0x8001F001UL
@@ -82,6 +83,7 @@ static const char lib_id[] = "ppc.library 46.42 (29.12.2026) SpeedUP PPC 1200 pr
 #define PPCTASKTAG_STARTUP_MSGLENGTH 0x80020017UL
 #define PPCTASKTAG_STARTUP_MSGID  0x80020018UL
 #define PPCTASKTAG_WAITFINISH     0x80020031UL
+#define PPCTASKTAG_BREAKSIGNAL    0x80020019UL      /* Ctrl-C/D/E/F of a waiting creator go on to the task */
 #define PPCTASKINFOTAG_NAME       0x80021001UL
 #define PPCTASKINFOTAG_PRIORITY   0x80021002UL
 #define PPCTASKINFOTAG_STATE      0x80021005UL
@@ -104,6 +106,8 @@ static const char lib_id[] = "ppc.library 46.42 (29.12.2026) SpeedUP PPC 1200 pr
 #define PPCMSGTAG_DATALENGTH      0x80025001UL
 #define PPCMSGTAG_MSGID           0x80025002UL
 #define PPCMSGTAG_MSGTYPE         0x80025003UL
+#define NP_TAGS         48                  /* room for the process tags of one PPCCreateTask */
+#define BREAK_SIGNALS   (SIGBREAKF_CTRL_C | SIGBREAKF_CTRL_D | SIGBREAKF_CTRL_E | SIGBREAKF_CTRL_F)
 #ifndef PPCTASKTAG_STACKSIZE
 #define PPCTASKTAG_STACKSIZE      0x8002000DUL
 #endif
@@ -1022,14 +1026,28 @@ static void task_handler(void)
         ReplyMsg(&task->start);
 }
 
+/* one process tag, each tag only once: the first value stays */
+static void np_add(struct TagItem *np, ULONG *n, ULONG tag, ULONG data)
+{
+    ULONG i;
+
+    for (i = 0; i < *n; i++)
+        if (np[i].ti_Tag == tag)
+            return;
+    if (*n < NP_TAGS - 1) {
+        np[*n].ti_Tag = tag;
+        np[(*n)++].ti_Data = data;
+    }
+}
+
 static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, struct TagItem *tags)
 {
     struct ExecBase *SysBase = base->sysbase;
     struct Library *DOSBase;
-    struct TagItem np[16], *scan = tags, *t;
+    struct TagItem np[NP_TAGS], *scan = tags, *t;
     static const char prefix[] = "PPC:MsgHandler ";
     const char *name = object ? object->name : "";
-    ULONG *error = 0, wait = 0, result = 0, i, n = 0;
+    ULONG *error = 0, wait = 0, result = 0, i, n = 0, stack = 16384, breaks = 0;
     struct MsgPort *done = 0;
     struct PPCTask *task;
     LONG pri = 0;
@@ -1040,8 +1058,7 @@ static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, stru
     task = AllocMem(sizeof(*task), MEMF_PUBLIC | MEMF_CLEAR);
     if (task)
         task->block = (ULONG *)lib_call(base->kernel, K_ALLOCVEC32, TASK_BLOCK, MEMF_PUBLIC | MEMF_CLEAR, 0, 0);
-    np[n].ti_Tag = NP_Entry;       np[n++].ti_Data = (ULONG)task_handler;
-    np[n].ti_Tag = NP_StackSize;   np[n++].ti_Data = 16384;
+    np_add(np, &n, NP_Entry, (ULONG)task_handler);
     while ((t = next_tag(&scan))) {
         if (t->ti_Tag >= PPCTASKTAG_ARG1 && t->ti_Tag < PPCTASKTAG_ARG1 + 8) {
             if (task && task->block)
@@ -1051,15 +1068,17 @@ static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, stru
         case PPCTASKTAG_ERROR:        error = (ULONG *)t->ti_Data; break;
         case PPCTASKTAG_PRIORITY:     pri = (LONG)t->ti_Data; break;
         case PPCTASKTAG_WAITFINISH:   wait = t->ti_Data; break;
+        case PPCTASKTAG_BREAKSIGNAL:  breaks = t->ti_Data ? BREAK_SIGNALS : 0; break;
+        case NP_StackSize:            if (t->ti_Data > stack) stack = t->ti_Data; break;
         case PPCTASKTAG_MSGPORT:      if (task) task->want_port = t->ti_Data != 0; break;
         case PPCTASKTAG_STARTUP_MSG:  if (task) task->startup = (struct PPCMsgObj *)t->ti_Data; break;
         /* the caller's handles stay the caller's: not closed when the process ends */
-        case PPCTASKTAG_INPUTHANDLE:  np[n].ti_Tag = NP_Input;  np[n++].ti_Data = t->ti_Data;
-                                      np[n].ti_Tag = NP_CloseInput;  np[n++].ti_Data = FALSE; break;
-        case PPCTASKTAG_OUTPUTHANDLE: np[n].ti_Tag = NP_Output; np[n++].ti_Data = t->ti_Data;
-                                      np[n].ti_Tag = NP_CloseOutput; np[n++].ti_Data = FALSE; break;
-        case PPCTASKTAG_ERRORHANDLE:  np[n].ti_Tag = NP_Error;  np[n++].ti_Data = t->ti_Data;
-                                      np[n].ti_Tag = NP_CloseError;  np[n++].ti_Data = FALSE; break;
+        case PPCTASKTAG_INPUTHANDLE:  np_add(np, &n, NP_Input, t->ti_Data);
+                                      np_add(np, &n, NP_CloseInput, FALSE); break;
+        case PPCTASKTAG_OUTPUTHANDLE: np_add(np, &n, NP_Output, t->ti_Data);
+                                      np_add(np, &n, NP_CloseOutput, FALSE); break;
+        case PPCTASKTAG_ERRORHANDLE:  np_add(np, &n, NP_Error, t->ti_Data);
+                                      np_add(np, &n, NP_CloseError, FALSE); break;
         }
     }
     done = CreateMsgPort();
@@ -1092,10 +1111,16 @@ static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, stru
         task->name[i] = prefix[i];
     for (; i < sizeof(task->name) - 1 && *name; i++)
         task->name[i] = *name++;
-    np[n].ti_Tag = NP_Name;        np[n++].ti_Data = (ULONG)task->name;
-    np[n].ti_Tag = NP_Priority;    np[n++].ti_Data = (ULONG)pri;
-    np[n].ti_Tag = tags ? TAG_MORE : TAG_END;   /* further NP_ tags of the caller go to the process as well */
-    np[n].ti_Data = (ULONG)tags;
+    np_add(np, &n, NP_Name, (ULONG)task->name);
+    np_add(np, &n, NP_Priority, (ULONG)pri);
+    np_add(np, &n, NP_StackSize, stack);
+    scan = tags;                            /* further process tags of the caller, each once; the code stays ours */
+    while ((t = next_tag(&scan)))
+        if (t->ti_Tag > NP_Dummy && t->ti_Tag <= NP_Dummy + 64 && t->ti_Tag != NP_Seglist &&
+            t->ti_Tag != NP_FreeSeglist)
+            np_add(np, &n, t->ti_Tag, t->ti_Data);
+    np[n].ti_Tag = TAG_END;
+    np[n].ti_Data = 0;
     Forbid();
     AddTail((struct List *)&base->tasks, (struct Node *)&task->node);
     base->handlers++;
@@ -1120,8 +1145,16 @@ static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, stru
         DeleteMsgPort(done);
         return (ULONG)task;
     }
-    WaitPort(done);
-    GetMsg(done);
+    while (!GetMsg(done)) {
+        ULONG got = Wait((1UL << done->mp_SigBit) | breaks);
+
+        if (got & breaks) {                 /* the creator's break goes on to the task */
+            Forbid();
+            if (task->proc)
+                Signal((struct Task *)task->proc, got & breaks);
+            Permit();
+        }
+    }
     DeleteMsgPort(done);
     result = task->result;
     task_free(base, task);
@@ -1516,7 +1549,10 @@ static void put_long(UWORD *at, ULONG value)
 
 static ULONG task_create(struct PPCLibBase *base, struct PPCObject *object, struct TagItem *tags);
 
-/* what the hunk jumps to: a0 command line, d0 its length, a1 the segment */
+/* What the hunk jumps to: a0 command line, d0 its length, a1 the segment. From the Shell the program
+ * gets the quoted command name and the line as its first argument and a 68k process set up like a
+ * command (CLI structure, command name, argument line for ReadArgs). From Workbench (no CLI) the first
+ * argument is 0 and the second the Workbench start-up message, which is answered when the task is gone. */
 static LONG elf_start(REG(a0, const char *line), REG(d0, LONG length), REG(a1, struct ElfSeg *seg))
 {
     struct PPCLibBase *base = seg->base;
@@ -1524,30 +1560,57 @@ static LONG elf_start(REG(a0, const char *line), REG(d0, LONG length), REG(a1, s
     struct Library *DOSBase = base->dosbase;
     struct Process *proc = (struct Process *)FindTask(0);
     struct CommandLineInterface *cli = (struct CommandLineInterface *)BADDR(proc->pr_CLI);
+    struct WBStartup *wb = 0;
+    struct FileHandle *fh = 0;
     struct ElfStartup *data = 0;
     struct PPCPortObj *port = 0;
     struct PPCMsgObj *msg = 0;
-    struct TagItem tags[12];
-    const UBYTE *name;
-    char *argument;
-    LONG result = RETURN_FAIL, n = 0, i;
-    ULONG stack;
+    struct TagItem tags[24];
+    const UBYTE *name = 0;
+    char *argument = 0, *command = 0, *rdargs = 0;
+    LONG result = RETURN_FAIL, n = 0, i, buf = 0, pos = 0, end = 0;
+    BPTR dir = 0, old = 0;
+    ULONG stack, size = 0;
 
-    if (!cli || !line)                      /* from Workbench: not there yet */
-        return RETURN_FAIL;
-    name = (const UBYTE *)BADDR(cli->cli_CommandName);
-    while (length > 0 && (line[length - 1] == '\n' || line[length - 1] == 0))
-        length--;
-    argument = P_AllocVec(name[0] + length + 8, MEMF_PUBLIC | MEMF_CLEAR, base);
-    if (argument) {
-        argument[n++] = '"';
-        for (i = 0; i < name[0]; i++)
-            argument[n++] = name[1 + i];
-        argument[n++] = '"';
-        argument[n++] = ' ';
-        for (i = 0; i < length; i++)
-            argument[n++] = line[i];
-        argument[n] = 0;
+    if (cli) {
+        name = (const UBYTE *)BADDR(cli->cli_CommandName);
+        if (!line)
+            length = 0;
+        while (length > 0 && (line[length - 1] == '\n' || line[length - 1] == 0))
+            length--;
+        size = 2 * (name[0] + length) + 16;         /* the three strings in one block */
+        argument = P_AllocVec(size, MEMF_PUBLIC | MEMF_CLEAR, base);
+        if (argument) {
+            argument[n++] = '"';
+            for (i = 0; i < name[0]; i++)
+                argument[n++] = name[1 + i];
+            argument[n++] = '"';
+            argument[n++] = ' ';
+            for (i = 0; i < length; i++)
+                argument[n++] = line[i];
+            argument[n++] = 0;
+            command = argument + n;                 /* the name as a C string */
+            for (i = 0; i < name[0]; i++)
+                argument[n++] = name[1 + i];
+            argument[n++] = 0;
+            rdargs = argument + n;                  /* the line as ReadArgs wants it: ends with a newline */
+            for (i = 0; i < length; i++)
+                argument[n++] = line[i];
+            argument[n++] = '\n';
+            argument[n] = 0;
+        }
+        stack = cli->cli_DefaultStack * 4;
+    } else {
+        WaitPort(&proc->pr_MsgPort);
+        wb = (struct WBStartup *)GetMsg(&proc->pr_MsgPort);
+        if (wb && wb->sm_ArgList) {
+            dir = DupLock(wb->sm_ArgList->wa_Lock);
+            if (dir)
+                old = CurrentDir(dir);
+        }
+        stack = proc->pr_StackSize;
+    }
+    if (argument || wb) {
         port = P_CreatePort(0, base);
         if (port)
             msg = P_CreateMessage(port, sizeof(*data), base);
@@ -1558,25 +1621,45 @@ static LONG elf_start(REG(a0, const char *line), REG(d0, LONG length), REG(a1, s
         data->port = port;
         data->in = Input();
         data->out = Output();
-        data->err = proc->pr_CES;
+        data->err = cli ? proc->pr_CES : data->out;
         data->flags = 1;
-        stack = cli->cli_DefaultStack * 4;
-        if (stack < 0x10000)
-            stack = 0x10000;
         n = 0;
         tags[n].ti_Tag = PPCTASKTAG_WAITFINISH;         tags[n++].ti_Data = 1;
-        tags[n].ti_Tag = PPCTASKTAG_INPUTHANDLE;        tags[n++].ti_Data = (ULONG)data->in;
-        tags[n].ti_Tag = PPCTASKTAG_OUTPUTHANDLE;       tags[n++].ti_Data = (ULONG)data->out;
-        tags[n].ti_Tag = PPCTASKTAG_ARG1;               tags[n++].ti_Data = (ULONG)argument;
+        tags[n].ti_Tag = PPCTASKTAG_BREAKSIGNAL;        tags[n++].ti_Data = 1;
+        tags[n].ti_Tag = NP_StackSize;                  tags[n++].ti_Data = stack;
+        if (stack < 0x10000)
+            stack = 0x10000;
         tags[n].ti_Tag = PPCTASKTAG_STACKSIZE;          tags[n++].ti_Data = stack;
         tags[n].ti_Tag = PPCTASKTAG_STARTUP_MSG;        tags[n++].ti_Data = (ULONG)msg;
         tags[n].ti_Tag = PPCTASKTAG_STARTUP_MSGDATA;    tags[n++].ti_Data = (ULONG)data;
         tags[n].ti_Tag = PPCTASKTAG_STARTUP_MSGLENGTH;  tags[n++].ti_Data = sizeof(*data);
         tags[n].ti_Tag = PPCTASKTAG_STARTUP_MSGID;      tags[n++].ti_Data = ELF_MSGID_EXIT;
+        if (cli) {
+            tags[n].ti_Tag = PPCTASKTAG_ARG1;           tags[n++].ti_Data = (ULONG)argument;
+            tags[n].ti_Tag = PPCTASKTAG_INPUTHANDLE;    tags[n++].ti_Data = (ULONG)data->in;
+            tags[n].ti_Tag = PPCTASKTAG_OUTPUTHANDLE;   tags[n++].ti_Data = (ULONG)data->out;
+            tags[n].ti_Tag = NP_Cli;                    tags[n++].ti_Data = TRUE;
+            tags[n].ti_Tag = NP_CommandName;            tags[n++].ti_Data = (ULONG)command;
+            if (data->in) {                 /* an argument line needs an input handle to sit in */
+                tags[n].ti_Tag = NP_Arguments;          tags[n++].ti_Data = (ULONG)rdargs;
+                fh = (struct FileHandle *)BADDR(data->in);
+                buf = fh->fh_Buf;           /* the handle is the Shell's too: its buffer comes back afterwards */
+                pos = fh->fh_Pos;
+                end = fh->fh_End;
+            }
+        } else {
+            tags[n].ti_Tag = PPCTASKTAG_ARG1;           tags[n++].ti_Data = 0;
+            tags[n].ti_Tag = PPCTASKTAG_ARG1 + 1;       tags[n++].ti_Data = (ULONG)wb;
+        }
         tags[n].ti_Tag = TAG_END;
         result = (LONG)task_create(base, seg->object, tags);
         while (P_GetMessage(port, base))    /* the start-up message, replied when the task ended */
             ;
+        if (fh) {
+            fh->fh_Buf = buf;
+            fh->fh_Pos = pos;
+            fh->fh_End = end;
+        }
     }
     if (data)
         P_FreeVec(data, base);
@@ -1586,6 +1669,14 @@ static LONG elf_start(REG(a0, const char *line), REG(d0, LONG length), REG(a1, s
         P_DeletePort(port, base);
     if (argument)
         P_FreeVec(argument, base);
+    if (dir) {
+        CurrentDir(old);
+        UnLock(dir);
+    }
+    if (wb) {                               /* Workbench unloads the segment once it has its message back */
+        Forbid();
+        ReplyMsg(&wb->sm_Message);
+    }
     return result;
 }
 

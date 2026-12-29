@@ -9,7 +9,7 @@ shared PowerPC kernel, neither calls the other, so PowerUp and WarpOS programs c
 
 Tried in an emulator only (FS-UAE with a model of the card); nothing has run on hardware.
 
-- The library opens as version 46.42 and has the full V46 function table (`doc/functions.md`).
+- The library opens as version 46.43 and has the full V46 function table (`doc/functions.md`).
 - `PPCGetAttrs` answers for CPU, CPUCOUNT, CPUCLOCK, CPUREV and CPUPLL (tool `PPCInfos` of the developer kit).
 - `PPCLoadObject`, `PPCLoadObjectTagList` (name, or address and length), `PPCRunObject`, `PPCUnLoadObject` and
   the four memory functions work. The loader (`src/elfload.c`) takes relocatable PowerPC ELF objects:
@@ -61,7 +61,7 @@ Tried in an emulator only (FS-UAE with a model of the card); nothing has run on 
   in r3 is not documented; the examples do not depend on it. The processor number for a 750 (8) is not in
   the kit's list. A program that crashes on the PowerPC leaves its 68k side waiting.
 
-## ELF programs start like any other program (46.42)
+## ELF programs start like any other program (46.42, 46.43)
 
 While the library is in memory, a PowerPC ELF program can be typed in the Shell like a 68k command; no
 loader program is needed. dos.library's `LoadSeg`, `NewLoadSeg` and `UnLoadSeg` go through the library: a
@@ -70,6 +70,21 @@ back as a segment list of one small 68k hunk, which starts the object as a task 
 program's first function gets the argument string (the program name in quotes, a blank, the command line)
 and 0, a start-up message with the creator's port and the standard handles, and its result becomes the
 command's return code - the interface the developer kit's `ELFLoadSeg` describes.
+
+Since 46.43 the task's 68k process is set up as a Shell command (CLI structure, command name, the
+argument line where `ReadArgs` looks for it, the Shell's stack size if that is larger than ours), break
+signals reach the task, and a program started from Workbench gets 0 and the Workbench start-up message as
+its two arguments, with the current directory set to the one named in the message; the message is
+answered when the task is gone.
+
+- `PPCCreateTask` knows `PPCTASKTAG_BREAKSIGNAL`: while the creator waits for the task
+  (`PPCTASKTAG_WAITFINISH`), Ctrl-C, -D, -E and -F sent to the creator are passed on to the task. The
+  direct start always sets it [decided; the kit's program makes it depend on a `PPCGetObjectAttrs` call
+  whose meaning its source does not show].
+- Process tags (`NP_...`) the caller gives to `PPCCreateTask` go to the task's 68k process, each tag once;
+  the code the process runs and its name stay the library's, the stack is the larger of the two sizes.
+- The command name is handed on as a C string [decided: the kit's program passes the BCPL string, which
+  would put a length byte in front of the name].
 
 - The library has to be open once for this: `LoadPPCLib` (built with the library, `tools/LoadPPCLib.c`,
   GPL-2.0-only) in the start-up sequence after ENV: is set up; the release installer will add the line.
@@ -86,10 +101,19 @@ command's return code - the interface the developer kit's `ELFLoadSeg` describes
   library is gone, an ELF file is refused like any unknown file, WarpOS tools go on, and after loading
   the library again ELF programs start again. The developer kit's own `ElfLoadSeg` program also works
   when it is installed on top of this library.
-- Not there yet: the start from Workbench (returns 20); the break signal (Ctrl-C) handed to the task; a
-  68k process set up as a Shell command for the task (the kit's program passes `NP_Cli`, `NP_Arguments`
-  and `NP_CommandName`, so `ReadArgs` inside a started program is untested); the stack size, which every
-  task gets from the kernel as a fixed 512 KiB.
+- [tested: emulator, installed AmigaOS 3.9, 46.43] Three programs of ours in the main project
+  (`sim/fsuae/pup/`): `t18_rdargs.c` calls `ReadArgs` with a template of a word and a number and returns
+  what it read - correct for plain and quoted arguments, and the failure code when the required argument
+  is missing; its process has a CLI structure. `t19_break.c` waits for a break: `Break <n> C` sent to the
+  Shell that started it arrives as Ctrl-C, `Break <n> D` sent to the task's own CLI arrives as Ctrl-D,
+  and the script that started the program goes on afterwards. `t20_wb.c`, started by `sim/fsuae/wbstart.c`
+  the way Workbench starts a program (process without CLI, start-up message with one argument), gets 0
+  and the message, finds its file by the bare name, and the message comes back; twice in a row.
+- The Shell's input handle is shared with the started program. The kit's program puts the handle's
+  buffer fields back afterwards, and so does this library; in the test above they were unchanged anyway.
+- Not there yet: a start from the real Workbench screen (icon, tool types) is untested - only the
+  mechanism is; `PPCGetObjectAttrs`; the stack size of the PowerPC side, which every task gets from the
+  kernel as a fixed 512 KiB whatever is asked for.
 
 ## Build
 
