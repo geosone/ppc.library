@@ -93,8 +93,8 @@ answered when the task is gone.
 - When the library is removed the patch goes with it. If somebody else patched the same functions later,
   a block of three jumps (36 bytes) stays and leads to the old functions.
 - The library is not removed while a segment list it handed out is still loaded.
-- [tested: emulator, installed AmigaOS 3.9] `hello_world.elf` and `timerobj.elf` of the another ppc.library emulation
-  package start from the Shell, before and after WarpOS tools in the same boot. A program of ours
+- [tested: emulator, installed AmigaOS 3.9] two PowerUP ELF test programs (a hello-world
+  and a timer object test) start from the Shell, before and after WarpOS tools in the same boot. A program of ours
   (`sim/fsuae/pup/t17_args.c` in the main project) confirms what arrives: the argument string begins with
   the quoted program name, has the command line behind it, the second argument is 0, and the value the
   program returns is the Shell's return code. After `LoadPPCLib CLOSE`, ELF starts and a memory flush the
