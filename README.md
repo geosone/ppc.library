@@ -79,9 +79,17 @@ command's return code - the interface the developer kit's `ELFLoadSeg` describes
   a block of three jumps (36 bytes) stays and leads to the old functions.
 - The library is not removed while a segment list it handed out is still loaded.
 - [tested: emulator, installed AmigaOS 3.9] `hello_world.elf` and `timerobj.elf` of the another ppc.library emulation
-  package start from the Shell, with and without arguments, before and after WarpOS tools in the same
-  boot. The developer kit's own `ElfLoadSeg` program also works on top of this library.
-- Not there yet: the start from Workbench (returns 20), the break signal (Ctrl-C) handed to the task.
+  package start from the Shell, before and after WarpOS tools in the same boot. A program of ours
+  (`sim/fsuae/pup/t17_args.c` in the main project) confirms what arrives: the argument string begins with
+  the quoted program name, has the command line behind it, the second argument is 0, and the value the
+  program returns is the Shell's return code. After `LoadPPCLib CLOSE`, ELF starts and a memory flush the
+  library is gone, an ELF file is refused like any unknown file, WarpOS tools go on, and after loading
+  the library again ELF programs start again. The developer kit's own `ElfLoadSeg` program also works
+  when it is installed on top of this library.
+- Not there yet: the start from Workbench (returns 20); the break signal (Ctrl-C) handed to the task; a
+  68k process set up as a Shell command for the task (the kit's program passes `NP_Cli`, `NP_Arguments`
+  and `NP_CommandName`, so `ReadArgs` inside a started program is untested); the stack size, which every
+  task gets from the kernel as a fixed 512 KiB.
 
 ## Build
 

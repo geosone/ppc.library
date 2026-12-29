@@ -13,7 +13,7 @@
 #include <proto/exec.h>
 #include <proto/dos.h>
 
-static const char version[] = "$VER: LoadPPCLib 1.0 (29.12.2026) SpeedUP PPC 1200 project";
+static const char version[] __attribute__((used)) = "$VER: LoadPPCLib 1.0 (29.12.2026) SpeedUP PPC 1200 project";
 
 int main(void)
 {
@@ -36,6 +36,5 @@ int main(void)
     } else if (!args[2])
         Printf((STRPTR)"LoadPPCLib: ppc.library does not open\n");
     FreeArgs(rd);
-    (void)version;
     return rc;
 }
