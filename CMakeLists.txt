@@ -47,4 +47,12 @@ add_custom_command(
     DEPENDS "${S}/src/ppclib.c" "${S}/src/elfload.c" "${S}/src/elfload.h" "${G}/glue_elf.h" "${PPCCORE_INCLUDE}/ppccore/ppccore.h"
     COMMENT "ppc.library"
     VERBATIM)
-add_custom_target(ppclib ALL DEPENDS "${PPCLIB_PUP_OUT}/ppc.library")
+# The command that opens the library at system start (a program: GPL-2.0-only).
+add_custom_command(
+    OUTPUT "${PPCLIB_PUP_OUT}/LoadPPCLib"
+    COMMAND ${CMAKE_COMMAND} -E env "PATH=${M68K_BIN}:$ENV{PATH}" "${PPCLIB_PUP_CC}" -noixemul -m68020 -O1 -Wall
+            -o "${PPCLIB_PUP_OUT}/LoadPPCLib" "${S}/tools/LoadPPCLib.c"
+    DEPENDS "${S}/tools/LoadPPCLib.c"
+    COMMENT "LoadPPCLib"
+    VERBATIM)
+add_custom_target(ppclib ALL DEPENDS "${PPCLIB_PUP_OUT}/ppc.library" "${PPCLIB_PUP_OUT}/LoadPPCLib")

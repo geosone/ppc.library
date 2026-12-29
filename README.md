@@ -9,7 +9,7 @@ shared PowerPC kernel, neither calls the other, so PowerUp and WarpOS programs c
 
 Tried in an emulator only (FS-UAE with a model of the card); nothing has run on hardware.
 
-- The library opens as version 46.41 and has the full V46 function table (`doc/functions.md`).
+- The library opens as version 46.42 and has the full V46 function table (`doc/functions.md`).
 - `PPCGetAttrs` answers for CPU, CPUCOUNT, CPUCLOCK, CPUREV and CPUPLL (tool `PPCInfos` of the developer kit).
 - `PPCLoadObject`, `PPCLoadObjectTagList` (name, or address and length), `PPCRunObject`, `PPCUnLoadObject` and
   the four memory functions work. The loader (`src/elfload.c`) takes relocatable PowerPC ELF objects:
@@ -71,8 +71,10 @@ program's first function gets the argument string (the program name in quotes, a
 and 0, a start-up message with the creator's port and the standard handles, and its result becomes the
 command's return code - the interface the developer kit's `ELFLoadSeg` describes.
 
-- The library has to be open once for this (a line in the start-up sequence that opens it; the release
-  installer will add one). Nothing else is to be set; WarpOS programs keep working beside it.
+- The library has to be open once for this: `LoadPPCLib` (built with the library, `tools/LoadPPCLib.c`,
+  GPL-2.0-only) in the start-up sequence after ENV: is set up; the release installer will add the line.
+  `LoadPPCLib CLOSE` leaves the library removable by a memory flush, `NAME <file>` takes another file.
+  Nothing else is to be set; WarpOS programs keep working beside it.
 - When the library is removed the patch goes with it. If somebody else patched the same functions later,
   a block of three jumps (36 bytes) stays and leads to the old functions.
 - The library is not removed while a segment list it handed out is still loaded.
@@ -110,3 +112,4 @@ arguments, described behaviour). No code of the original Phase5 library and no c
 ## Licence
 
 LGPL-2.1-only, see `COPYING` (libraries of the project are LGPL so that other software can use them; drivers and programs are GPL-2.0-only). Copyright (C) 2026 SpeedUP PPC 1200 project.
+The command `tools/LoadPPCLib.c` is a program and therefore GPL-2.0-only, see `COPYING.GPL-2.0`.
